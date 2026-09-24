@@ -102,6 +102,9 @@ static void test_random_template(unsigned seed, size_t lines) {
     }
     auto t = std::move(b).build();
     BOOST_REQUIRE_EQUAL(t.hole_count(), widths.size());
+    const auto copy = t.copy([] {});
+    BOOST_REQUIRE_EQUAL(copy.hole_count(), widths.size());
+    BOOST_REQUIRE_EQUAL(copy.compressed_size(), t.compressed_size());
 
     for (int round = 0; round < 3; ++round) {
         std::vector<std::string> contents;
@@ -120,7 +123,8 @@ static void test_random_template(unsigned seed, size_t lines) {
                 expected += contents[std::get<size_t>(piece)];
             }
         }
-        auto out = t.render([&] (size_t i, char* dst, size_t width) {
+        // A copy renders like the original
+        auto out = (round == 1 ? copy : t).render([&] (size_t i, char* dst, size_t width) {
             BOOST_REQUIRE_EQUAL(width, widths[i]);
             std::copy(contents[i].begin(), contents[i].end(), dst);
             return true;

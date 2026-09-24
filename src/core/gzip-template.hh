@@ -151,6 +151,10 @@ public:
         return _data.empty() ? 0 : (_data.size() - 1) * buffer_size + _data.back().size();
     }
 
+    /// Returns a copy of the template. \c maybe_yield is called periodically,
+    /// to allow preemption of long copies.
+    gzip_template copy(noncopyable_function<void()> maybe_yield) const;
+
     /// \brief Renders the gzip stream.
     ///
     /// Calls \c fill(i, dst, width) for each hole in order, which must write

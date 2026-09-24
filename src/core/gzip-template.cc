@@ -415,6 +415,23 @@ void gzip_template_builder::append_hole(size_t width) {
     _data.insert(_data.end(), width, 0);
 }
 
+gzip_template gzip_template::copy(noncopyable_function<void()> maybe_yield) const {
+    auto copy_elements = [&] (const auto& from, auto& to) {
+        for (auto& e : from) {
+            to.push_back(e);
+            maybe_yield();
+        }
+    };
+    gzip_template t;
+    t._data.reserve(_data.size());
+    copy_elements(_data, t._data);
+    copy_elements(_holes, t._holes);
+    t._tail_crc = _tail_crc;
+    t._tail_op = _tail_op;
+    t._isize = _isize;
+    return t;
+}
+
 gzip_template gzip_template_builder::build(noncopyable_function<void()> maybe_yield) && {
     gzip_template t;
     const size_t n = _data.size();
