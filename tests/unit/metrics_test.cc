@@ -318,6 +318,29 @@ SEASTAR_THREAD_TEST_CASE(test_collector) {
     BOOST_CHECK_EQUAL(collections, 3);
 }
 
+// A collector shared by a reported metric and by a skip_when_empty metric
+// which was never used is collected once per scrape, and the latter is first
+// reported with the value of the collection which found it used.
+SEASTAR_THREAD_TEST_CASE(test_collector_skip_when_empty) {
+    namespace sm = seastar::metrics;
+    int collections = 0;
+    sm::metric_groups app_metrics;
+    auto c = sm::make_collector([&] { return ++collections; });
+    app_metrics.add_group("collector", {
+        sm::make_gauge("reported", c, [] (int s) { return s; }, sm::description("reported")),
+        sm::make_counter("unused", c, [] (int s) { return s >= 2 ? s : 0; }, sm::description("unused")).set_skip_when_empty(),
+    });
+    auto values = collect_collector_metrics();
+    BOOST_CHECK_EQUAL(collections, 1);
+    BOOST_CHECK_EQUAL(values.size(), 1);
+    BOOST_CHECK_EQUAL(values["collector_reported"], 1);
+    values = collect_collector_metrics();
+    BOOST_CHECK_EQUAL(collections, 2);
+    BOOST_CHECK_EQUAL(values.size(), 2);
+    BOOST_CHECK_EQUAL(values["collector_reported"], 2);
+    BOOST_CHECK_EQUAL(values["collector_unused"], 2);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_collector_exceptions) {
     namespace sm = seastar::metrics;
     struct snapshot {
@@ -429,10 +452,11 @@ SEASTAR_THREAD_TEST_CASE(test_relabel_enable_disable_skip_when_empty) {
 
     success = sm::set_relabel_configs(rl2).get();
     BOOST_CHECK_EQUAL(success.metrics_relabeled_due_to_collision, 0);
-    BOOST_CHECK_EQUAL(count_by_label(""), 3);
+    // The counters were never used, so aren't reported
+    BOOST_CHECK_EQUAL(count_by_label(""), 1);
     BOOST_CHECK_EQUAL(count_by_fun([](const seastar::metrics::impl::metric_series_metadata& mi) {
         return mi.should_skip_when_empty() == sm::skip_when_empty::yes;
-    }), 3);
+    }), 1);
     // clear the configuration
     success = sm::set_relabel_configs({}).get();
     app_metrics.add_group("test3", {
@@ -455,6 +479,58 @@ SEASTAR_THREAD_TEST_CASE(test_relabel_enable_disable_skip_when_empty) {
     BOOST_CHECK_EQUAL(count_by_fun([](const seastar::metrics::impl::metric_series_metadata& mi) {
         return mi.should_skip_when_empty() == sm::skip_when_empty::yes;
     }), 0);
+    sm::set_relabel_configs({}).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_skip_when_empty_latch) {
+    namespace sm = seastar::metrics;
+    auto reported = [] (std::string_view name) {
+        auto values = seastar::metrics::impl::get_values();
+        for (auto&& md : *values->metadata) {
+            if (md.mf.name == name) {
+                return md.metrics.size();
+            }
+        }
+        return size_t(0);
+    };
+
+    uint64_t value = 0;
+    sm::histogram h;
+    sm::metric_groups metrics;
+    metrics.add_group("latch", {
+        sm::make_counter("counter", [&value] { return value; }, sm::description("counter")).set_skip_when_empty(),
+        sm::make_counter("other", [] { return 0; }, sm::description("other"),
+                {sm::label_instance("l", "a")}).set_skip_when_empty(),
+        sm::make_counter("other", [] { return 0; }, sm::description("other"), {sm::label_instance("l", "b")}),
+        sm::make_histogram("histogram", sm::description("histogram"), [&h] { return h; }).set_skip_when_empty(),
+    });
+
+    // Metrics which were never used aren't reported
+    BOOST_REQUIRE_EQUAL(reported("latch_counter"), 0);
+    BOOST_REQUIRE_EQUAL(reported("latch_histogram"), 0);
+    BOOST_REQUIRE_EQUAL(reported("latch_other"), 1);
+
+    // Once used, they're reported, even when empty again
+    value = 3;
+    h.sample_count = 1;
+    BOOST_REQUIRE_EQUAL(reported("latch_counter"), 1);
+    BOOST_REQUIRE_EQUAL(reported("latch_histogram"), 1);
+    value = 0;
+    h.sample_count = 0;
+    BOOST_REQUIRE_EQUAL(reported("latch_counter"), 1);
+    BOOST_REQUIRE_EQUAL(reported("latch_histogram"), 1);
+    BOOST_REQUIRE_EQUAL(reported("latch_other"), 1);
+
+    // Relabeling to skip_when_empty hides metrics which were never used
+    std::vector<sm::relabel_config> rl(1);
+    rl[0].source_labels = {"__name__"};
+    rl[0].expr = "latch_other";
+    rl[0].action = sm::relabel_config::relabel_action::skip_when_empty;
+    sm::set_relabel_configs(rl).get();
+    BOOST_REQUIRE_EQUAL(reported("latch_other"), 0);
+    rl[0].action = sm::relabel_config::relabel_action::report_when_empty;
+    sm::set_relabel_configs(rl).get();
+    BOOST_REQUIRE_EQUAL(reported("latch_other"), 2);
     sm::set_relabel_configs({}).get();
 }
 
