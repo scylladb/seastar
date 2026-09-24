@@ -23,6 +23,7 @@
 #include <memory>
 #include <regex>
 #include <random>
+#include <ranges>
 #include <unordered_set>
 #include <variant>
 #include <boost/algorithm/string.hpp>
@@ -184,7 +185,8 @@ bool impl::impl::apply_relabeling(const relabel_config& rc, metric_info& info) {
         case relabel_config::relabel_action::report_when_empty:
         case relabel_config::relabel_action::skip_when_empty: {
             info.should_skip_when_empty = (rc.action == relabel_config::relabel_action::skip_when_empty) ? skip_when_empty::yes : skip_when_empty::no;
-            return false;
+            // The flag is part of the metadata
+            return true;
         }
         case relabel_config::relabel_action::drop_label: {
             if (info.id.labels().find(rc.target_label) != info.id.labels().end()) {
@@ -461,14 +463,19 @@ foreign_ptr<values_reference> get_values() {
     for (auto c : collectors) {
         c->collect();
     }
-    auto & functions = get_local_impl()->functions();
-    for (auto&& i : functions) {
+    std::vector<bool> skipped;
+    for (auto&& [family, functions] : std::views::zip(*res.metadata, get_local_impl()->functions())) {
         value_vector values;
-        for (auto&& v : i) {
-            values.emplace_back(v());
+        for (auto&& [md, f] : std::views::zip(family.metrics, functions)) {
+            auto& v = values.emplace_back(f());
+            if (md.should_skip_when_empty()) {
+                skipped.push_back(v.is_empty());
+            }
         }
         mv.emplace_back(std::move(values));
     }
+    get_local_impl()->update_skipped_metrics(std::move(skipped));
+    res.generation = get_local_impl()->generation();
     return res_ref;
 }
 
@@ -525,6 +532,7 @@ void impl::update_metrics_if_needed() {
         _current_collectors.assign_range(distinct_collectors);
         _metadata = mt_ref;
         _dirty = false;
+        ++_generation;
 
         gc_internalized_labels();
     }
@@ -634,23 +642,10 @@ void impl::set_metric_family_configs(const std::vector<metric_family_config>& fa
             }
         }
     }
-
-    if (!_metadata) {
-        // The metadata structure may not have been built yet,
-        // or it may rebuild right now, in this case just return
-        // and it will be updated the next time, setting the dirty to true
-        // is just in case we are somehow in the middle of rebuilding the
-        // metadata.
-        dirty();
-        return;
-    }
-    for (auto& mf_metadata: *_metadata) {
-        for  (const auto& fc : family_config) {
-            if (fc.name == mf_metadata.mf.name || fc.regex_name.match(mf_metadata.mf.name)) {
-                mf_metadata.mf.aggregate_labels = fc.aggregate_labels;
-            }
-        }
-    }
+    // Readers may hold the current metadata (and its generation) across
+    // preemption points, so instead of modifying it in place, publish new
+    // metadata with a new generation on the next read.
+    dirty();
 }
 }
 
