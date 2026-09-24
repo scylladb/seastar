@@ -461,6 +461,7 @@ foreign_ptr<values_reference> get_values() {
     });
     get_local_impl()->update_used_metrics(collectors);
     res.metadata = get_local_impl()->metadata();
+    res.generation = get_local_impl()->generation();
     // Before any metric function, since those of a collector's metrics read
     // what it collects. update_used_metrics() collected those of the metrics
     // reported then, which include those reported now.
@@ -539,6 +540,7 @@ void impl::update_metrics_if_needed() {
         _current_collectors.assign_range(distinct_collectors);
         _metadata = mt_ref;
         _dirty = false;
+        ++_generation;
 
         gc_internalized_labels();
     }
@@ -673,23 +675,10 @@ void impl::set_metric_family_configs(const std::vector<metric_family_config>& fa
             }
         }
     }
-
-    if (!_metadata) {
-        // The metadata structure may not have been built yet,
-        // or it may rebuild right now, in this case just return
-        // and it will be updated the next time, setting the dirty to true
-        // is just in case we are somehow in the middle of rebuilding the
-        // metadata.
-        dirty();
-        return;
-    }
-    for (auto& mf_metadata: *_metadata) {
-        for  (const auto& fc : family_config) {
-            if (fc.name == mf_metadata.mf.name || fc.regex_name.match(mf_metadata.mf.name)) {
-                mf_metadata.mf.aggregate_labels = fc.aggregate_labels;
-            }
-        }
-    }
+    // Readers may hold the current metadata (and its generation) across
+    // preemption points, so instead of modifying it in place, publish new
+    // metadata with a new generation on the next read.
+    dirty();
 }
 }
 
