@@ -469,10 +469,14 @@ public:
     void add_labels(const std::set<sstring>& labels);
 
     /*!
-     * \brief share the label names known to this shard with the other shards
+     * \brief send the label names of this shard to the other shards
      *
-     * Also enables propagating label names added from now on, as they are
-     * registered.
+     * After this call, a registration or a relabeling on this shard that adds
+     * a label name also sends the name to the other shards.
+     * metrics::configure() calls this function on every shard.
+     *
+     * \return a future that resolves when the other shards have the label
+     * names that this shard has now.
      */
     future<> propagate_labels();
     internalized_labels_ref internalize_labels(labels_type labels);
@@ -529,11 +533,6 @@ foreign_ptr<values_reference> get_values();
 
 shared_ptr<impl> get_local_impl();
 
-/*!
- * \brief add label names to the set of labels known to the current shard
- */
-void add_labels(const std::set<sstring>& labels);
-
 void unregister_metric(const metric_id & id);
 
 /*!
@@ -567,6 +566,15 @@ struct options : public program_options::option_group {
 
 /*!
  * \brief set the metrics configuration
+ *
+ * This function also sends the label names of each shard to all other
+ * shards. The returned future resolves when all shards have these names.
+ * After that, a registration or a relabeling that adds a label name sends
+ * the name to all other shards in the background. Thus, after the names
+ * arrive, the label filters of a Prometheus request give the same result
+ * on every shard.
+ *
+ * `app_template` calls this function at startup.
  */
 future<> configure(const options& opts);
 

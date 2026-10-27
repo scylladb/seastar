@@ -128,7 +128,9 @@ future<> configure(const options& opts) {
     impl::config c;
     c.hostname = opts.metrics_hostname.get_value();
     return smp::invoke_on_all([c] {
-        impl::get_local_impl()->set_config(c);
+        auto local_impl = impl::get_local_impl();
+        local_impl->set_config(c);
+        return local_impl->propagate_labels();
     });
 }
 
@@ -444,42 +446,27 @@ void impl::add_labels(const std::set<sstring>& labels) {
     _labels.insert(labels.begin(), labels.end());
 }
 
-void add_labels(const std::set<sstring>& labels) {
-    get_local_impl()->add_labels(labels);
-}
-
 void impl::register_labels(const labels_type& labels) {
-    // Collecting only the unknown names keeps the common case, where the metric
-    // brings no new label, free of allocations.
     std::set<sstring> new_labels;
     for (const auto& [name, _] : labels) {
-        if (!_labels.contains(name)) {
+        if (_labels.insert(name).second && _propagate_new_labels) {
             new_labels.insert(name);
         }
     }
     if (new_labels.empty()) {
         return;
     }
-    add_labels(new_labels);
-    if (!_propagate_new_labels) {
-        return;
-    }
-    // The lambda has to reach the free function, not the member of the same
-    // name, so it captures no this and calls the former explicitly qualified.
     (void)smp::invoke_on_others([new_labels = std::move(new_labels)] {
-        metrics::impl::add_labels(new_labels);
+        get_local_impl()->add_labels(new_labels);
     }).handle_exception([] (std::exception_ptr ex) {
         seastar_logger.warn("Metrics: failed to propagate label names to the other shards: {}", seastar::formattable(ex));
     });
 }
 
 future<> impl::propagate_labels() {
-    // A metric registered before the metrics are exported is only known to the
-    // shard that registered it. Share the full set once, and keep the other
-    // shards up to date from now on.
     _propagate_new_labels = true;
     return smp::invoke_on_others([labels = _labels] {
-        metrics::impl::add_labels(labels);
+        get_local_impl()->add_labels(labels);
     });
 }
 
@@ -664,14 +651,8 @@ future<metric_relabeling_result> impl::set_relabel_configs(const std::vector<rel
             }
 
             family.second[ilb] = rm;
-        }
-    }
-
-    for (const auto& family : _value_map) {
-        for (const auto& metric : family.second) {
-            if (metric.second) {
-                register_labels(metric.second->info().id.labels());
-            }
+            // Only a metric whose labels changed can bring a new label name.
+            register_labels(*ilb);
         }
     }
     return make_ready_future<metric_relabeling_result>(conflicts);
