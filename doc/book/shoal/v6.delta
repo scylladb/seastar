@@ -1,0 +1,66 @@
+# Shoal version 6, as changes to version 7. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+702d
+659,663d
+426,439d
+420d
+418c
+        (void)destroy_gently(std::move(old));
+.
+414,415c
+    if (req.size() == 1 || lowercase(req[1]) == "async") {
+.
+385,395c
+// it lives in this coroutine's frame until the coroutine ends.
+future<> destroy_gently(std::unordered_map<sstring, entry> data) {
+    co_await clear_gently(data);
+.
+=== change commands.hh
+68,76d
+6d
+=== change main.cc
+287,288d
+273,276c
+         "bytes, publishers wait (default: a quarter of the shard's memory)");
+.
+258a
+    // Shoal can't yet stop cleanly, so let Ctrl-C and kill end it immediately.
+    cfg.auto_handle_sigint_sigterm = false;
+.
+246d
+228,244d
+222,226c
+                                std::move(*admitted)).handle_exception(
+            [address] (std::exception_ptr e) {
+                shoal_log.warn("connection with {} failed: {}", address,
+                               formattable(e));
+            });
+.
+217c
+            (void)refuse(std::move(socket)).handle_exception(
+.
+199,202d
+187,195d
+169,179d
+152c
+future<> refuse(connected_socket s) {
+.
+146d
+142d
+138d
+129d
+125d
+104,118d
+91,92c
+                           connected_socket s, semaphore_units<> admitted) {
+.
+39d
+22d
+15a
+#include <seastar/core/sleep.hh>
+#include <seastar/coroutine/as_future.hh>
+.
+7,12d
+1c
+// Shoal, version 6: a Redis-compatible key-value server on a single shard.
+.
