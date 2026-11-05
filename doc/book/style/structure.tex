@@ -1,0 +1,44 @@
+% The book's structure in LaTeX, included by tools/build.py when building the
+% book (it relies on the fonts defined in titlepage.tex).
+%
+% Pandoc's template switches to \mainmatter before the whole body, which would
+% put the preface in the main matter; we disable that, and tools/bookfilter.py
+% calls \realmainmatter just before Part I instead.
+\let\realmainmatter\mainmatter
+\renewcommand{\mainmatter}{}
+
+% Part pages, in the style of the title page: the part's number in spaced
+% small caps, its title in the display font, between two short rules, and
+% the part's introduction below.
+\renewcommand*{\partformat}{\titlesmallcaps\fontsize{16}{20}\selectfont
+  \MakeLowercase{\partname~\thepart}}
+\setkomafont{part}{\titledisplay\fontsize{40}{46}\selectfont}
+\setkomafont{partnumber}{\normalfont}
+\renewcommand*{\partlineswithprefixformat}[3]{%
+  {\centering\rule{0.35\linewidth}{0.4pt}\par}\vspace{4ex}
+  {\centering#2\par}\vspace{3ex}
+  {\centering#3\par}\vspace{4ex}
+  {\centering\rule{0.35\linewidth}{0.4pt}\par}}
+\newcommand*{\partintro}{\normalfont\normalsize\itshape\centering\vspace*{6ex}}
+
+% In the table of contents, the titles of parts and chapters, and the
+% chapters' lists of sections (below), all begin at the same place,
+% \tocindent from the margin: room for the widest number, part VIII's, in
+% bold. In points, not ems, since the three use fonts of different sizes.
+\newlength{\tocindent}
+\setlength{\tocindent}{36pt}
+\RedeclareSectionCommand[tocnumwidth=\tocindent]{part}
+% Less space before each chapter's entry than KOMA-Script's 1em: with
+% its sections run together, each entry is a small block of its own.
+\RedeclareSectionCommand[tocnumwidth=\tocindent,tocbeforeskip=0.6em plus 1pt]{chapter}
+
+% The table of contents lists each chapter's sections run together, in one
+% small paragraph under the chapter, "Title page" separated by centered
+% dots, instead of a line for each section: the same entries, in half the
+% pages. A line may end with a dot, but not begin with one, and a title is
+% never split between lines; the lines are ragged-right, without hyphens.
+% (The PDF's bookmarks still list each section on a line of its own.)
+\usepackage{titletoc}
+\titlecontents*{section}[\tocindent]
+  {\small\raggedright\leftskip=\tocindent\hyphenpenalty=10000\exhyphenpenalty=10000}
+  {}{\mbox}{\nobreak\enspace\thecontentspage}[\nobreak\ \textperiodcentered\ ]

@@ -1,0 +1,9 @@
+% Included after book.tex in the grayscale edition (build.py --gray): set
+% every color in gray, as xcolor converts it (0.3 R + 0.59 G + 0.11 B).
+\selectcolormodel{gray}
+% Print in black ink makes grays with fine dots, which may print faintly,
+% or unevenly, for a very light gray: so the backgrounds of code, of the C++
+% corners and of the sidebars, 4-5% gray in the color edition, are 8% here.
+\definecolor{shadecolor}{gray}{0.92}
+\definecolor{cornerback}{gray}{0.92}
+\colorlet{sidebarback}{black!8}

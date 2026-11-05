@@ -1,0 +1,104 @@
+# Shoal version 4, as changes to version 5. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+463,466d
+431,433d
+428c
+    {"set", {.arity = 3, .run = set}},
+.
+409a
+// end snippet: flushall-async
+.
+391,399c
+    // Move all the data out of the store, which is quick, and leaves the
+    // store empty. Then destroy it gradually.
+    store old = std::exchange(db, store());
+.
+379c
+future<> destroy_gently(store data) {
+.
+375a
+// snippet: flushall-async
+.
+364c
+            buckets = db.bucket_count();
+.
+361c
+        if (db.bucket_count() != buckets) {
+.
+354,355c
+        for (auto it = db.begin(b); it != db.end(b); ++it) {
+            if (glob_match(pattern, it->first)) {
+.
+351c
+    size_t buckets = db.bucket_count();
+.
+209,259d
+205c
+        found += db.contains(req[i]);
+.
+192,196c
+        deleted += db.erase(req[i]);
+.
+187d
+185d
+155,182c
+    db.insert_or_assign(req[1], req[2]);
+.
+152,153c
+// SET key value
+.
+150d
+148c
+    return bulk_string_reply(it->second);
+.
+144,145c
+    auto it = db.find(req[1]);
+    if (it == db.end()) {
+.
+141d
+22,115d
+11d
+8,9d
+=== change commands.hh
+13,41c
+// The data that Shoal stores: a map from keys to values.
+using store = std::unordered_map<sstring, sstring>;
+.
+6,9d
+=== change main.cc
+130a
+    // end snippet: accept-loop
+.
+110a
+    // snippet: accept-loop
+.
+102a
+    // end snippet: create-pubsub
+.
+100a
+    // snippet: create-pubsub
+.
+1c
+// Shoal, version 4: a Redis-compatible key-value server on a single shard.
+.
+=== change pubsub.cc
+227a
+    // end snippet: background
+.
+226d
+209d
+207a
+    // end snippet: parallel
+    // snippet: background
+.
+206d
+200d
+198a
+    // end snippet: sequential
+    // snippet: parallel
+.
+197d
+183d
+181a
+    // snippet: sequential
+.

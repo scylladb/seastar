@@ -1,0 +1,8 @@
+# Prometheus's configuration for figures/grafana-calls.svg: collect
+# Shoal's metrics every 5 seconds.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: shoal
+    static_configs:
+      - targets: ['localhost:18099']
