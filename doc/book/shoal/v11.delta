@@ -1,0 +1,174 @@
+# Shoal version 11, as changes to version 12. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+1458c
+            if (data.bucket_count() != buckets) {
+                // The table grew, and its keys moved: start again. Every
+                // key will be written again, which replaces all that the
+                // new log has, so start it again too, empty. Meanwhile,
+                // changes go only to the old log: the keys they change
+                // are written again later, with their changes.
+                auto dropped = std::exchange(rewriting, nullptr);
+                co_await dropped->close();
+                rewriting = co_await append_only_log::create(tmp);
+                buckets = data.bucket_count();
+                b = 0;
+            }
+        }
+.
+1449c
+            }
+            b++;
+.
+1441,1447c
+        // bucket of the hash table at a time, as KEYS does, since other
+        // requests change the table while we yield.
+        size_t buckets = data.bucket_count();
+        size_t b = 0;
+        while (b < buckets && !stopping.abort_requested()) {
+            for (auto it = data.begin(b); it != data.end(b); ++it) {
+                if (!expired(it->second)) {
+                    write_key(*rewriting, it->first, it->second);
+.
+1431,1434d
+1407c
+        for (auto& element : std::get<list_value>(e.value)) {
+.
+1397c
+void write_key(append_only_log& to, const sstring& key, const entry& e) {
+.
+1324d
+1287,1289d
+1257,1284d
+1070c
+        auto element = std::move(l->front());
+        l->pop_front();
+.
+994c
+    auto element = std::move(front ? l->front() : l->back());
+    if (front) {
+        l->pop_front();
+    } else {
+        l->pop_back();
+    }
+.
+964,965c
+        l = &it->second.value.emplace<list_value>();
+.
+939,940c
+        auto& l = std::get<list_value>(it->second.value);
+        auto element = std::move(l.front());
+        l.pop_front();
+.
+888,889c
+    auto* l = std::get_if<list_value>(&it->second.value);
+    return {it, l, l == nullptr};
+.
+878c
+    std::unordered_map<sstring, entry>::iterator it;
+.
+801d
+784c
+        data.erase(data.begin());
+.
+781c
+                        std::unordered_map<sstring, entry> data) {
+.
+760,762c
+        "total_net_output_bytes:{}\r\n",
+        t.clients, t.blocked, int(t.rewriting),
+        t.rewrite_failed ? "err" : "ok", t.input, t.output));
+.
+756d
+750,752c
+                      a.rewrite_failed || b.rewrite_failed};
+.
+744,745c
+                      store::shards_rewriting > 0, s.last_rewrite_failed};
+.
+739d
+696c
+        if (db.data.bucket_count() != buckets) {
+            // The table grew, and its keys moved to new buckets: start again.
+            co_await clear_gently(found);
+            buckets = db.data.bucket_count();
+            b = 0;
+        }
+    }
+.
+694c
+        }
+        b++;
+.
+685,692c
+    // bucket of the hash table at a time, and keep only the bucket's number.
+    size_t buckets = db.data.bucket_count();
+    size_t b = 0;
+    while (b < buckets) {
+        for (auto it = db.data.begin(b); it != db.data.end(b); ++it) {
+            if (glob_match(pattern, it->first) && !expired(it->second)) {
+                found.push_back(it->first);
+.
+670,678d
+483,487d
+210c
+void expire_key_at(store& db, const sstring& key, entry& e,
+.
+168,172d
+146,151c
+    if (it != db.data.end() && expired(it->second)) {
+        erase_key(db, it);
+        return db.data.end();
+.
+98,140d
+95d
+93c
+void erase_key(store& db, std::unordered_map<sstring, entry>::iterator it) {
+.
+52,53d
+29d
+=== change commands.hh
+139,147c
+    std::unordered_map<sstring, entry> data;
+.
+80,98d
+42,78c
+// list never needs one big allocation.
+using list_value = std::deque<sstring>;
+
+// A key's value, a string or a list, and, if the key has one, its
+// expiration time.
+struct entry {
+    std::variant<sstring, list_value> value;
+    std::unique_ptr<expiration> expires;
+.
+40d
+36c
+    const sstring* key;
+.
+6d
+=== change log.cc
+151d
+120a
+// end snippet: commit
+.
+=== change main.cc
+961,963d
+915,921d
+854,861d
+821,824c
+            return s.open(opts.dir, opts.sync_always);
+.
+425d
+372,397d
+330,353c
+                    for (auto& w : batch) {
+                        replies.push_back(execute_here(s, w.cmd, w.req));
+.
+271d
+61,62d
+1c
+// Shoal, version 11: a Redis-compatible key-value server that uses every
+.
+=== change resp.hh
+87,88d
+=== delete table.hh

@@ -1,0 +1,12 @@
+# snippet: datasource
+# Grafana's data source: the Prometheus that collects Shoal's metrics.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://localhost:19090
+    isDefault: true
+    jsonData:
+      timeInterval: 5s    # how often Prometheus collects
+# end snippet: datasource

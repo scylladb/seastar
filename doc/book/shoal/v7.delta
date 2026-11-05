@@ -1,0 +1,525 @@
+# Shoal version 7, as changes to version 8. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+1059,1063d
+1050,1053c
+future<> execute(store& db, const request& req, output_stream<char>& out,
+                 abort_source& hung_up) {
+    auto name = lowercase(req[0]);
+    auto it = commands.find(name);
+    if (it == commands.end()) {
+        auto error = fmt::format("unknown command '{}'", req[0]);
+        return out.write(error_reply(error));
+    }
+    auto& cmd = it->second;
+    int words = req.size();
+    if ((cmd.arity > 0 && words != cmd.arity) ||
+        (cmd.arity < 0 && words < -cmd.arity)) {
+        return out.write(wrong_arguments(name));
+    }
+    if (cmd.run) {
+        // write() copies the reply into the stream's buffer before it
+        // returns, so the reply may be destroyed right away.
+        return out.write(cmd.run(db, req));
+    }
+    return cmd.run_long(db, req, out, hung_up);
+.
+995,1047c
+} // anonymous namespace
+.
+964,991c
+    {"ping", {.arity = -1, .run = ping}},
+    {"echo", {.arity = 2, .run = echo}},
+    {"get", {.arity = 2, .run = get}},
+    {"set", {.arity = -3, .run = set}},
+    {"del", {.arity = -2, .run = del}},
+    {"exists", {.arity = -2, .run = exists}},
+    {"expire", {.arity = 3, .run = expire}},
+    {"ttl", {.arity = 2, .run = ttl}},
+    {"persist", {.arity = 2, .run = persist}},
+    {"lpush", {.arity = -3, .run = lpush}},
+    {"rpush", {.arity = -3, .run = rpush}},
+    {"lpop", {.arity = 2, .run = lpop}},
+    {"rpop", {.arity = 2, .run = rpop}},
+    {"llen", {.arity = 2, .run = llen}},
+    {"lrange", {.arity = 4, .run_long = lrange}},
+    {"blpop", {.arity = -3, .run_long = blpop}},
+    {"keys", {.arity = 2, .run_long = keys}},
+    {"flushall", {.arity = -1, .run_long = flushall}},
+    {"shutdown", {.arity = -1, .run_long = shutdown}},
+.
+956,960c
+    sstring (*run)(store&, const request&) = nullptr;
+    future<> (*run_long)(store&, const request&, output_stream<char>&,
+                         abort_source&) = nullptr;
+.
+946,953c
+// name (a negative number -n means at least n), and the function that
+// executes it. A quick command returns its reply; a command that may take
+// long writes its reply itself, and returns a future that becomes
+// available when it's done.
+.
+942,943d
+937,938c
+    co_await out.write(reply(result->first, result->second));
+.
+935c
+        co_return co_await out.write(null_array_reply());
+.
+933c
+            co_return;
+.
+901,928c
+    auto result = co_await b.served.get_future();
+.
+883,889c
+    auto reply = [] (const sstring& key, const sstring& element) {
+        return array_header_reply(2) + bulk_string_reply(key)
+               + bulk_string_reply(element);
+    };
+    // If one of the keys has an element, pop it immediately.
+    for (size_t i = 1; i + 1 < req.size(); i++) {
+        auto [it, l, wrong_type] = lookup_list(db, req[i]);
+        if (wrong_type) {
+            co_return co_await out.write(wrong_type_reply());
+        }
+        if (l) {
+            // Pop the element before writing: the write may wait, and
+            // while it does, other commands may change the list.
+            auto element = std::move(l->front());
+            l->pop_front();
+            if (l->empty()) {
+                erase_key(db, it);
+            }
+            co_return co_await out.write(reply(req[i], element));
+        }
+    }
+    // Otherwise wait, at the end of each key's line of waiting clients,
+    // until a push to one of them, the timeout, or the client hanging up.
+    blocked_pop b;
+    for (size_t i = 1; i + 1 < req.size(); i++) {
+        auto& waiting = db.blocked[req[i]];
+        b.places.emplace_back(req[i], waiting.insert(waiting.end(), &b));
+    }
+    auto give_up = [&db, &b] () noexcept {
+        if (b.waiting) {
+            end_wait(db, b, std::nullopt);
+.
+881c
+        co_return co_await out.write(error_reply("timeout is negative"));
+.
+878c
+        co_return co_await out.write(
+            error_reply("timeout is not a float or out of range"));
+.
+876d
+839,874c
+// BLPOP key [key ...] timeout
+future<> blpop(store& db, const request& req, output_stream<char>& out,
+               abort_source& hung_up) {
+.
+822d
+818,820c
+    // Copy the elements before writing them: while a write waits, other
+    // commands may change the list.
+    std::deque<sstring> elements(l->begin() + first, l->begin() + last + 1);
+    co_await out.write(array_header_reply(elements.size()));
+    while (!elements.empty()) {
+        co_await out.write(bulk_string_reply(elements.front()));
+        elements.pop_front();
+.
+816c
+        co_return co_await out.write(array_header_reply(0));
+.
+809c
+        co_return co_await out.write(wrong_type_reply());
+.
+805c
+        co_return co_await out.write(
+            error_reply("value is not an integer or out of range"));
+.
+801c
+future<> lrange(store& db, const request& req, output_stream<char>& out,
+                abort_source&) {
+.
+728,733c
+        end_wait(db, *waiters->second.front(),
+                 std::pair(key, std::move(element)));
+.
+714,720d
+712c
+        if (waiters == db.blocked.end() || it == db.data.end()) {
+.
+710c
+        auto waiters = db.blocked.find(key);
+.
+706,707c
+// can take them. Deletes the key if that empties the list.
+.
+690,701c
+    b.served.set_value(std::move(result));
+.
+675,687c
+// Ends a BLPOP's wait, with an element or without one, and takes the client
+// off the lists of waiting clients of all its keys.
+void end_wait(store& db, blocked_pop& b,
+              std::optional<std::pair<sstring, sstring>> result) {
+    b.waiting = false;
+    for (auto& [key, place] : b.places) {
+        auto it = db.blocked.find(key);
+        it->second.erase(place);
+        if (it->second.empty()) {
+            db.blocked.erase(it);
+.
+650,651c
+    db.stopping.request_abort();
+.
+648c
+        co_return co_await out.write(error_reply("syntax error"));
+.
+643,645c
+// client gets no reply: Shoal closes its connection.
+future<> shutdown(store& db, const request& req, output_stream<char>& out,
+                  abort_source&) {
+.
+622,636c
+    co_await out.write(simple_string_reply("OK"));
+.
+616c
+    if ((req.size() == 1 || lowercase(req[1]) == "async")
+            && !db.background.is_closed()) {
+        // ASYNC, the default: reply immediately, and destroy the old data in
+        // the background.
+.
+612c
+    // to forget its root, because the entries own the records. Then move
+    // all the data out of the store, which is quick too, and destroy it
+    // gradually.
+.
+608,610c
+// FLUSHALL [ASYNC | SYNC]
+future<> flushall(store& db, const request& req, output_stream<char>& out,
+                  abort_source&) {
+    if (req.size() > 2 || (req.size() == 2 && lowercase(req[1]) != "async"
+                                           && lowercase(req[1]) != "sync")) {
+        co_return co_await out.write(error_reply("syntax error"));
+    }
+.
+573,587d
+557,571c
+    co_await out.write(array_header_reply(found.size()));
+    while (!found.empty()) {
+        co_await out.write(bulk_string_reply(found.front()));
+        found.pop_front();
+.
+532,535c
+// KEYS pattern
+future<> keys(store& db, const request& req, output_stream<char>& out,
+              abort_source&) {
+    const sstring& pattern = req[1];
+.
+315,397d
+302,313d
+300c
+    return integer_reply(found);
+.
+297c
+    for (size_t i = 1; i < req.size(); i++) {
+.
+294,295c
+sstring exists(store& db, const request& req) {
+.
+281,292d
+278c
+    return integer_reply(deleted);
+.
+271c
+    for (size_t i = 1; i < req.size(); i++) {
+.
+268,269c
+sstring del(store& db, const request& req) {
+.
+222,265d
+155d
+25,44d
+19,20d
+10d
+6,8d
+1,3c
+// Shoal's commands, and the data they work on.
+.
+=== change commands.hh
+98,131d
+96a
+
+// Executes a request on the store, and writes its reply to out. A command
+// that waits, such as BLPOP, stops waiting when hung_up is triggered.
+future<> execute(store& db, const request& req, output_stream<char>& out,
+                 abort_source& hung_up);
+.
+94,95d
+90a
+    // end snippet: stopping
+.
+81,84c
+    // snippet: stopping
+    // Requested when Shoal should stop: by a signal, or by SHUTDOWN.
+.
+71,76c
+// The data that Shoal stores, the keys' expiration times, ordered by time,
+// with a timer armed for the earliest, and the clients blocked in BLPOP on
+// each key, in the order in which they blocked.
+struct store {
+.
+60,68c
+// end snippet: blocked-pop
+.
+58a
+    // Its place in the list of waiting clients of each of its keys.
+    std::vector<std::pair<sstring, std::list<blocked_pop*>::iterator>> places;
+    bool waiting = true;
+.
+48,57c
+// snippet: blocked-pop
+// A client blocked in BLPOP. Whoever ends the wait first (a push to one of
+// its keys, its timeout, or its connection closing) sets the promise, and
+// takes the client off the lists of waiting clients of all its keys.
+struct blocked_pop {
+    // The key and the element it got, or nothing if it gave up waiting.
+.
+46a
+// end snippet: entry
+.
+36a
+// snippet: entry
+.
+18d
+13d
+10d
+1,2c
+// Shoal's commands, and the data they work on.
+.
+=== change main.cc
+530,532c
+         "when all subscribers' unsent messages use more than this many "
+         "bytes, publishers wait (default: a quarter of the shard's memory)")
+.
+524,525c
+         "read may use (default: a quarter of the shard's memory)")
+.
+476,503c
+// end snippet: stop
+.
+472,474c
+    co_await db.background.close();
+    shoal_log.info("Shoal has stopped");
+.
+470c
+    co_await connections.close();
+.
+459,467c
+    // after the requests it has already read. Wait for all of them, but
+    // not forever: after the grace period, give up on those that remain.
+    // Then stop the background work, and wait for it too.
+    timer<> give_up([&db, &connections] {
+        shoal_log.info("giving up on the connections still open: {}",
+                       connections.get_count());
+        db.giving_up.request_abort();
+.
+454,457d
+424,452c
+    // end snippet: accept
+    // snippet: stop
+.
+418,419c
+        auto admitted = try_get_units(lim.clients, 1);
+        if (!admitted) {
+            (void)refuse(std::move(socket), connections.hold()).handle_exception(
+                [] (std::exception_ptr) {});
+            continue;
+        }
+        (void)handle_connection(db, ps, lim, std::move(socket),
+                                std::move(*admitted), connections.hold())
+                .handle_exception([address] (std::exception_ptr e) {
+.
+404c
+            break;
+.
+396,399c
+    // end snippet: stop-accepting
+    // Every connection holds this gate, until it ends.
+    gate connections;
+    shoal_log.info("Shoal listening on port {}", opts.port);
+.
+391c
+    // Shoal keeps all its data on shard 0, so it serves every client
+    // there, whatever the number of shards.
+    lo.lba = server_socket::load_balancing_algorithm::fixed;
+    lo.fixed_cpu = 0;
+    auto listener = listen(make_ipv4_address({opts.port}), lo);
+    // snippet: accept
+    // snippet: stop-accepting
+.
+386,388c
+// snippet: refuse
+// Tells a client that there are too many clients, and closes its connection.
+future<> refuse(connected_socket s, gate::holder connection) {
+    auto out = s.output();
+    co_await out.write(error_reply("max number of clients reached"));
+    co_await out.flush();
+    co_await out.close();
+}
+// end snippet: refuse
+
+// snippet: shoal-main
+future<> shoal_main(options opts) {
+    store db;
+    pubsub ps(opts.pubsub_max_pending, opts.pubsub_max_total_pending);
+    limits lim{
+        .clients = semaphore(opts.max_clients),
+        .request_memory = semaphore(opts.max_request_memory),
+        .request_memory_limit = opts.max_request_memory,
+    };
+    // snippet: signals
+    // Stop when the user presses Ctrl-C (SIGINT), or kill sends SIGTERM.
+    // Seastar can't remove a signal handler, so before db is destroyed,
+    // replace these with handlers that do nothing.
+    handle_signal(SIGINT, [&db] { db.stopping.request_abort(); });
+    handle_signal(SIGTERM, [&db] { db.stopping.request_abort(); });
+    auto forget_signals = defer([] () noexcept {
+        handle_signal(SIGINT, [] {});
+        handle_signal(SIGTERM, [] {});
+    });
+    // end snippet: signals
+.
+382c
+    // end snippet: close-after-failure
+.
+378a
+    // end snip: close-after-failure
+.
+375a
+    // snip: close-after-failure
+.
+367c
+    ps.forget(c);
+    // end snip: close-after-failure
+.
+364a
+    // snip: close-after-failure
+.
+361c
+        co_await serve(db, ps, lim, c, in, out, hung_up);
+.
+358a
+    // When Shoal stops, stop reading the client's requests: serve() ends
+    // after those already read, and hung_up ends a BLPOP's wait.
+    // snippet: stop-reading
+    auto stop_reading = db.stopping.subscribe([&s] () noexcept {
+        s.shutdown_input();
+    });
+    // end snippet: stop-reading
+    // snippet: stop-writing
+    // When Shoal gives up waiting, stop writing too: a write that waits for
+    // a client that doesn't read fails, and so does every later one.
+    auto stop_writing = db.giving_up.subscribe([&s] () noexcept {
+        s.shutdown_output();
+    });
+    // end snippet: stop-writing
+    // snippet: close-after-failure
+.
+326,351d
+318,322c
+// Serves a connection. It holds one of the units of the limit on clients
+// until it ends.
+future<> handle_connection(store& db, pubsub& ps, limits& lim,
+                           connected_socket s, semaphore_units<> admitted,
+                           gate::holder connection) {
+    // Send each reply as soon as it's flushed (see the text).
+.
+309,316d
+292,302d
+289,290d
+274,281c
+                co_await execute(db, *req, out, hung_up);
+                co_await out.flush();
+.
+250,272d
+247a
+                    // Back to writing directly: first finish the writes
+                    // of messages published before the client unsubscribed.
+.
+244,245c
+                // Publishers may write to this client too, so its writes
+                // must go through the client.
+.
+236,242c
+        while (auto req = co_await reader.read()) {
+.
+234d
+221,232c
+future<> serve(store& db, pubsub& ps, limits& lim, client& c,
+               input_stream<char>& in, output_stream<char>& out,
+               abort_source& hung_up) {
+    request_reader reader(in, lim.request_memory, lim.request_memory_limit);
+.
+115,216c
+// end snippet: limits
+.
+45,113c
+// snippet: limits
+// The limits that all the connections share.
+struct limits {
+    semaphore clients;
+    semaphore request_memory;
+    size_t request_memory_limit;
+.
+29c
+#include <string_view>
+.
+27a
+#include <stdexcept>
+.
+24,26d
+22a
+#include <cstdint>
+#include <exception>
+.
+18,19d
+16c
+#include <seastar/util/defer.hh>
+#include <seastar/core/memory.hh>
+#include <seastar/core/semaphore.hh>
+#include <seastar/core/seastar.hh>
+.
+8,11d
+6a
+#include <seastar/coroutine/exception.hh>
+.
+1,2c
+// Shoal, version 7: a Redis-compatible key-value server on a single shard.
+.
+=== change pubsub.cc
+266,267c
+    co_await c.reply(integer_reply(count));
+.
+222,234c
+    const sstring& channel = req[1];
+    auto message = message_reply(channel, req[2]);
+.
+7d
+1,2c
+// Pub/Sub: SUBSCRIBE, UNSUBSCRIBE and PUBLISH.
+.
+=== change pubsub.hh
+84,86d
+61,63c
+// The channels, and the clients subscribed to each.
+class pubsub {
+.
+10d
+=== change resp.cc
+164,165c
+    // The previous request was executed: give its memory back.
+.
+=== change resp.hh
+49,52d

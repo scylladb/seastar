@@ -1,0 +1,478 @@
+# Shoal version 8, as changes to version 9. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+1070c
+future<std::optional<sstring>> execute(sharded<store>& db, request req,
+.
+1007c
+    // end snip: table
+.
+996a
+    // snip: table
+.
+980c
+    future<std::optional<sstring>> (*run)(sharded<store>&, request,
+.
+937,940d
+900a
+    // end snip: blpop
+.
+894a
+    // snip: blpop
+.
+892c
+future<std::optional<sstring>> blpop(sharded<store>& db, request req,
+.
+709a
+    // end snip: serve-blocked
+.
+702a
+    // snip: serve-blocked
+.
+665c
+future<std::optional<sstring>> shutdown(sharded<store>& db, request req,
+.
+646c
+future<std::optional<sstring>> flushall(sharded<store>& db, request req,
+.
+604c
+future<std::optional<sstring>> dbsize(sharded<store>& db, request,
+.
+578,600c
+    co_return sstring(reply);
+.
+574,575c
+            reply += bulk_string_reply(key);
+.
+568,571c
+    std::string reply(array_header_reply(n));
+.
+559c
+future<std::optional<sstring>> keys(sharded<store>& db, request req,
+.
+557d
+554a
+    // end snip: keys
+.
+530a
+    // snip: keys
+.
+529c
+// The keys of this shard that match a pattern, found a bucket at a time,
+// as version 7's KEYS found them.
+.
+393a
+// end snip: mget-mset
+.
+385c
+future<std::optional<sstring>> mset(sharded<store>& db, request req,
+.
+363a
+// snip: mget-mset
+.
+342c
+future<std::optional<sstring>> mget(sharded<store>& db, request req,
+.
+312a
+// end snip: del-exists
+.
+307c
+future<std::optional<sstring>> exists(sharded<store>& db, request req,
+.
+292a
+// snip: del-exists
+.
+286c
+future<std::optional<sstring>> del(sharded<store>& db, request req,
+.
+10d
+=== change commands.hh
+136c
+future<std::optional<sstring>> execute(sharded<store>& db, request req,
+.
+91,97d
+=== change main.cc
+858,859d
+845,854d
+843d
+826,829d
+803,819d
+797,800d
+779,790d
+749,751d
+721,741d
+689d
+683a
+    // end snip: run
+.
+677a
+    // snip: run
+.
+629,643d
+625,626c
+        shoal_log.info("Shoal listening on port {}, on {} shards", _opts.port,
+.
+600,622c
+    auto listener = listen(make_ipv4_address({_opts.port}), lo);
+    // Stopping ends the wait for the next client.
+    auto stop_accepting = db.stopping.subscribe([&listener] () noexcept {
+        listener.abort_accept();
+.
+597d
+544,592d
+541a
+    // end snip: handle-connection
+.
+511,512d
+509a
+    // snip: handle-connection
+.
+460,484c
+    auto in = s.input();
+    auto out = s.output();
+.
+457d
+414c
+                    co_await out.write(*reply);
+.
+400d
+394c
+                if (replies.idle()) {
+                    co_await out.write(reply);
+                    co_await out.flush();
+                } else {
+.
+387d
+373d
+368,371d
+355c
+    ordered_replies replies(out);
+.
+270d
+255,260c
+        , _request_memory(opts.max_request_memory) {}
+.
+250d
+248d
+186,239d
+168c
+                    co_await _out.write(reply);
+.
+166c
+                auto reply = co_await std::move(p.reply);
+.
+150,159c
+    future<> write(std::exception_ptr failure) {
+.
+148a
+    // Whether every reply so far is written, so that the next one may be
+    // written immediately, without the queue. After a failure, none may.
+    bool idle() const {
+        return _writing.available() && !_writing.failed();
+    }
+.
+121,144d
+118c
+            _writing = write(_writing.failed() ? _writing.get_exception()
+                                               : nullptr);
+.
+107,114c
+        _pending.push_back({std::move(reply), std::move(memory),
+                            std::move(in_flight)});
+.
+100,104c
+    // Writes a request's reply after the previous ones. The units, of the
+    // request's memory and of reserve(), are kept until it's written.
+.
+94,95c
+    explicit ordered_replies(output_stream<char>& out) : _out(out) {}
+.
+89d
+83,87d
+78,81c
+    struct pending {
+        future<sstring> reply;
+        semaphore_units<> memory, in_flight;    // kept until it's written
+.
+71,74c
+// reply as soon as it's ready.
+.
+61d
+53,58d
+50,51d
+40,41d
+38d
+36d
+29,30d
+21,24d
+19d
+12d
+8d
+1c
+// Shoal, version 8: a Redis-compatible key-value server that uses every
+.
+=== change pubsub.cc
+265a
+    // end snip: publish
+.
+232a
+    // snip: publish
+.
+=== change resp.cc
+344,383d
+107,309d
+74,104d
+67,72c
+    while (true) {
+        auto line = co_await read_line();
+        if (!line) {
+            co_return std::nullopt;
+        }
+        if (!line->starts_with('*')) {
+            // An "inline" request, typed into nc: words separated by spaces.
+            request req;
+            auto words = std::string_view(*line) | std::views::split(' ');
+            for (auto word : words) {
+                if (!word.empty()) {
+                    req.emplace_back(std::string_view(word));
+                }
+            }
+            if (req.empty()) {
+                continue;   // an empty line: wait for the next request
+            }
+            co_return req;
+        }
+        // An array of "bulk strings": *<count>, then <count> times
+        // $<length> followed by the string itself.
+        auto count = parse_number(*line, max_arguments);
+        if (!count || *count == 0) {
+            co_await coroutine::return_exception(
+                protocol_error("invalid multibulk length"));
+        }
+        // Don't reserve room for all the arguments: a client can announce
+        // a million, and send none. The memory of those that come is
+        // counted, each with its place in the request.
+        request req;
+        size_t memory = 0;
+        for (int64_t i = 0; i < *count; i++) {
+            auto header = co_await read_line();
+            if (!header || !header->starts_with('$')) {
+                co_await coroutine::return_exception(
+                    protocol_error("expected '$'"));
+            }
+            auto length = parse_number(*header, max_argument_size);
+            if (!length) {
+                co_await coroutine::return_exception(
+                    protocol_error("invalid bulk length"));
+            }
+            size_t size = sizeof(sstring) + *length;
+            memory += size;
+            if (memory > large_request && !_rejected) {
+                // The first time, the whole request so far; then each
+                // argument that follows.
+                co_await admit(_admitted ? size : memory);
+            }
+            if (_rejected) {
+                // Give the request's memory back, and read the rest of the
+                // request without keeping it: closing the connection while
+                // the client is still sending would reset it, and the
+                // client might never see the error.
+                req = {};
+                _admitted.return_all();
+                co_await skip(*length + 2);
+                continue;
+            }
+            // The string, followed by its \r\n.
+            auto arg = co_await read_exactly(*length + 2);
+            if (!arg.ends_with("\r\n")) {
+                co_await coroutine::return_exception(
+                    protocol_error("expected end of line"));
+            }
+            arg.resize(*length);
+            req.push_back(std::move(arg));
+        }
+        if (_rejected) {
+            _rejected = false;
+            co_await coroutine::return_exception(request_too_large());
+        }
+        co_return req;
+.
+50,58c
+// Parses the number after the first character of a line such as "*3" or
+// "$5", or returns nothing if it isn't a number between 0 and max.
+static std::optional<int64_t> parse_number(const sstring& line, int64_t max) {
+    int64_t n;
+    const char* line_end = line.data() + line.size();
+    auto [end, error] = std::from_chars(line.data() + 1, line_end, n);
+    if (error != std::errc() || end != line_end || n < 0 || n > max) {
+        return std::nullopt;
+    }
+    return n;
+}
+
+// snippet: admit
+// A request whose arguments need more memory than this, in all, is
+// admitted by the memory semaphore before the argument that brings it over
+// this size is read. Smaller requests are read through _buf, whose size is
+// limited.
+constexpr size_t large_request = 64 * 1024;
+
+// Takes n more units from the memory semaphore for the current request, or
+// rejects the request. Only the request's first admission waits for its
+// units: the request holds none yet, so its wait keeps no other request
+// from finishing. A request that waited while holding units could wait
+// forever, if the requests holding all the other units were waiting too.
+// So a later admission takes its units only if they're free, ahead of the
+// requests still waiting for their first units, and otherwise rejects the
+// request. A request that needs more than all the units is rejected too.
+future<> request_reader::admit(size_t n) {
+    if (_admitted.count() + n > _memory_limit) {
+        _rejected = true;
+    } else if (!_admitted) {
+        _admitted = co_await get_units(_memory, n);
+    } else if (_memory.available_units() >= ssize_t(n)) {
+        _admitted.adopt(consume_units(_memory, n));
+    } else {
+        _rejected = true;
+    }
+.
+36,46c
+// Reads n bytes, and throws them away.
+future<> request_reader::skip(size_t n) {
+    size_t from_buf = std::min(n, _buf.size());
+    _buf.trim_front(from_buf);
+    if (n > from_buf) {
+        co_await _in.skip(n - from_buf);
+.
+33c
+    return make_ready_future<std::optional<sstring>>(
+        take_line(newline - _buf.begin()));
+}
+// end snippet: read-line
+
+// snippet: take-line
+// Removes from _buf a line that ends with '\n' at _buf[length], and returns
+// it without its line ending.
+sstring request_reader::take_line(size_t length) {
+    bool has_cr = length > 0 && _buf[length - 1] == '\r';
+    sstring line(_buf.get(), has_cr ? length - 1 : length);
+    _buf.trim_front(length + 1);
+    return line;
+}
+// end snippet: take-line
+
+// snippet: read-line-slow
+future<std::optional<sstring>> request_reader::read_line_slow() {
+    while (true) {
+        auto newline = std::ranges::find(_buf, '\n');
+        if (newline != _buf.end()) {
+            co_return take_line(newline - _buf.begin());
+        }
+        if (_buf.size() > max_line) {
+            co_await coroutine::return_exception(
+                protocol_error("line too long"));
+        }
+        if (!co_await read_more()) {
+            if (_buf.empty()) {
+                co_return std::nullopt;
+            }
+            co_await coroutine::return_exception(
+                protocol_error("unexpected end of input"));
+        }
+    }
+}
+// end snippet: read-line-slow
+
+// snippet: read-exactly
+// Reads exactly n bytes, without a coroutine if _buf has them.
+future<sstring> request_reader::read_exactly(size_t n) {
+    if (_buf.size() < n) {
+        return read_exactly_slow(n);
+    }
+    sstring s(_buf.get(), n);
+    _buf.trim_front(n);
+    return make_ready_future<sstring>(std::move(s));
+}
+// end snippet: read-exactly
+
+// Reads exactly n bytes, more than _buf has. Long arguments are read
+// directly from the stream, without copying them through _buf.
+future<sstring> request_reader::read_exactly_slow(size_t n) {
+    sstring s(sstring::initialized_later(), n);
+    size_t from_buf = _buf.size();
+    std::copy_n(_buf.begin(), from_buf, s.begin());
+    _buf.trim_front(from_buf);
+    auto rest = co_await _in.read_exactly(n - from_buf);
+    if (rest.size() < n - from_buf) {
+        co_await coroutine::return_exception(
+            protocol_error("unexpected end of input"));
+    }
+    std::ranges::copy(rest, s.begin() + from_buf);
+    co_return s;
+.
+24,31c
+// snippet: read-line
+// Reads a line, without its line ending. Returns nothing if the client
+// closed the connection before a line began. Usually the line is already
+// in _buf, so this isn't a coroutine: it returns an available future, and
+// leaves the waiting to the coroutine read_line_slow().
+future<std::optional<sstring>> request_reader::read_line() {
+    auto newline = std::ranges::find(_buf, '\n');
+    if (newline == _buf.end()) {
+        return read_line_slow();
+.
+17,22c
+// snippet: read-more
+// Adds to _buf whatever the client sent next. Returns false if the client
+// closed the connection.
+future<bool> request_reader::read_more() {
+    auto more = co_await _in.read();
+    if (more.empty()) {
+        co_return false;
+    }
+    if (_buf.empty()) {
+        _buf = std::move(more);
+    } else {
+        temporary_buffer<char> joined(_buf.size() + more.size());
+        std::ranges::copy(_buf, joined.get_write());
+        std::ranges::copy(more, joined.get_write() + _buf.size());
+        _buf = std::move(joined);
+    }
+    co_return true;
+}
+// end snippet: read-more
+.
+11c
+// Limits, as in Redis: a request's first line, a request's number of
+.
+7a
+#include <charconv>
+.
+4d
+=== change resp.hh
+95,118d
+91,92d
+83,89c
+    future<std::optional<sstring>> read_line();
+    future<std::optional<sstring>> read_line_slow();
+    sstring take_line(size_t length);
+    future<sstring> read_exactly(size_t n);
+    future<sstring> read_exactly_slow(size_t n);
+    future<bool> read_more();
+    future<> skip(size_t n);
+.
+48,72c
+    bool _rejected = false;         // whether it didn't get them
+.
+45c
+    temporary_buffer<char> _buf;    // data read from _in, but not used yet
+    semaphore& _memory;             // bytes of large requests, in all
+.
+36,42c
+// Reads requests from a client's input stream. The memory of large
+// requests is admitted by a semaphore, shared by all the connections,
+// before it's allocated, and the units are kept until the next read(),
+// which comes after the request is executed.
+.
+14d
+12d
+9d

@@ -1,0 +1,7 @@
+% The grayscale edition's changes to style.tex (tools/build.py --gray, which
+% reads this file after it): print in black ink makes grays with fine dots,
+% which may print faintly, or unevenly, for a very light gray, or a thin
+% line of gray. So ordinary boxes are filled with 8% gray, not 5%, and the
+% charts' gridlines are thicker, in the same light gray.
+\definecolor{figfill}{gray}{0.92}
+\tikzset{gridline/.style={draw=fignote!40, line width=0.5pt}}

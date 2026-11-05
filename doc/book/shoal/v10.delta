@@ -1,0 +1,68 @@
+# Shoal version 10, as changes to version 11. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+1296,1402d
+1251c
+        fmt::format("{}/shard-{}.aof", dir, this_shard_id()),
+        [this] (const request& req) { replay(*this, req); });
+.
+1243,1249d
+1237,1238c
+store::store() : expiry_timer([this] { expire_keys(*this); }) {}
+.
+1146d
+773,803d
+693,694c
+        t.clients, t.blocked, t.input, t.output));
+.
+689,690d
+683,685c
+                      a.input + b.input, a.output + b.output};
+.
+679,680c
+                      s.net_input_bytes, s.net_output_bytes};
+.
+675d
+643,648d
+639d
+115,117d
+12d
+9,10d
+=== change commands.hh
+150d
+138,141d
+134c
+    store();
+.
+110,125d
+72,81d
+6d
+=== change log.cc
+152,180c
+// end snippet: commit
+.
+145a
+    co_await _file.flush();
+.
+115,123c
+// Writes the requests that aren't in the file yet, and flushes. The last
+.
+108,112d
+99,104d
+61c
+    log->_size = log->_written = log->_tail_start =
+.
+14d
+=== change log.hh
+64,67d
+56,59d
+39,40d
+31,33d
+28d
+=== change main.cc
+754,763c
+        co_await db.start();
+.
+1,2c
+// Shoal, version 10: a Redis-compatible key-value server that uses every
+// shard.
+.

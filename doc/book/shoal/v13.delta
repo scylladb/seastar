@@ -1,0 +1,98 @@
+# Shoal version 13, as changes to version 14. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+24d
+=== change admin.cc
+79,84d
+=== change commands.cc
+1513,1550d
+1415,1421c
+// Writes a key into a new log, as the requests that recreate it: SET, or
+// DEL and RPUSH, which replace whatever the key held, so that the changes
+// made to it earlier in the rewrite, which the new log already has, are
+// replaced too; and then PEXPIREAT, if the key expires.
+void write_key(append_only_log& to, std::string_view key, const entry& e) {
+.
+1403,1405d
+1332,1349d
+1201c
+    {"flushall", {.arity = -1, .run = flushall}},
+.
+1199c
+    {"blpop", {.arity = -3, .run = blpop}},
+.
+1189,1194c
+    {"persist", {.arity = 2, .first_key = 1, .on_shard = persist}},
+    {"lpush", {.arity = -3, .first_key = 1, .on_shard = lpush}},
+    {"rpush", {.arity = -3, .first_key = 1, .on_shard = rpush}},
+    {"lpop", {.arity = 2, .first_key = 1, .on_shard = lpop}},
+    {"rpop", {.arity = 2, .first_key = 1, .on_shard = rpop}},
+.
+1184,1187c
+              .on_shard = mset_on_shard, .run = mset}},
+    {"expire", {.arity = 3, .first_key = 1, .on_shard = expire}},
+    {"pexpireat", {.arity = 3, .first_key = 1, .on_shard = pexpireat}},
+.
+1178c
+             .on_shard = del_on_shard, .run = del}},
+.
+1176c
+    {"set", {.arity = -3, .first_key = 1, .on_shard = set}},
+.
+1169d
+767,768c
+        t.rewrite_failed ? "err" : "ok", t.input, t.output, t.evicted));
+.
+764,765c
+        "total_net_output_bytes:{}\r\nevicted_keys:{}\r\n",
+.
+166,168d
+160,161c
+// the store has no log yet, so replaying records nothing.
+.
+=== change commands.hh
+254,266d
+185,191d
+5d
+=== delete feed.cc
+=== delete feed.hh
+=== change log.hh
+64a
+    // Copies a line such as "*3\r\n", formatted on the stack, without
+    // allocating a string, which would cost more than the copying.
+    void copy_line(char c, size_t n) {
+        char line[24];
+        auto end = fmt::format_to(line, "{}{}\r\n", c, n);
+        copy(std::string_view(line, end));
+    }
+.
+45c
+        copy_line('*', std::size(words));
+        for (std::string_view word : words) {
+            copy_line('$', word.size());
+            copy(word);
+            copy("\r\n");
+        }
+.
+=== change main.cc
+1101,1103d
+1058,1067c
+         "finish, before closing them");
+.
+948,949d
+906,924d
+875,876d
+849,867d
+442,453c
+            if (!c.channels().empty() || is_pubsub_command(*req)) {
+.
+76,79d
+35d
+27d
+1c
+// Shoal, version 13: a Redis-compatible key-value server that uses every
+.
+=== delete replication.cc
+=== delete replication.hh
+=== change resp.hh
+131,152d
+11,12d
