@@ -938,6 +938,16 @@ target_link_libraries (seastar
     ucontext::ucontext
     yaml-cpp::yaml-cpp
     Threads::Threads)
+
+# A static c-ares, such as the one that --cook c-ares builds, becomes part of
+# a shared libseastar, or of the program when Seastar is static. Keep its
+# symbols private there, so that Seastar always calls its own copy, and a
+# library that the program loads with another c-ares, such as the system's,
+# keeps calling that one. The option has no effect when c-ares is a shared
+# library. pkgconfig/seastar.pc.in passes it to programs too.
+target_link_options (seastar
+  PUBLIC "LINKER:--exclude-libs,libcares.a")
+
 if (Seastar_DPDK)
   target_link_libraries (seastar
     PRIVATE
