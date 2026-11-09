@@ -18,6 +18,30 @@ of the metrics with their documentation.
 Starting with Prometheus 2.0, the binary protocol is no longer supported.
 While Seastar still supports the binary protocol, that support may be deprecated in a future release.
 
+## Summary quantile label migration
+
+Seastar now prints summary quantiles without rounding them to six decimal
+places. For text scrapers that preserve label strings, including Prometheus
+2.x, a change in spelling starts a new time series. Update dashboards,
+recording rules and alerts before upgrading.
+
+Check each configured quantile against the new `/metrics` output. For example,
+both `0.5` and `0.5000001` used to produce `quantile="0.500000"`. The old
+label alone cannot tell you which quantile it represented.
+
+For a configured quantile of `0.5`, use `quantile=~"0[.]5(00000)?"` in PromQL
+to match both spellings during rollout and when querying historical data.
+The selector still leaves two distinct label values. Before grouping or
+matching on `quantile`, normalize the old value with
+[`label_replace`](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
+
+```promql
+label_replace(
+  request_duration_seconds{quantile=~"0[.]5(00000)?"},
+  "quantile", "0.5", "quantile", "0[.]500000"
+)
+```
+
 ## Querying a subset of the metrics
 Seastar supports querying for a subset of the metrics by their names and labels.
 
