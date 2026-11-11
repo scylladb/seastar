@@ -94,6 +94,28 @@ public:
 };
 
 /*
+ * An input_stream wrapper for a reply body that has neither Content-Length nor
+ * "chunked" encoding, so it runs until the server closes the connection
+ * (RFC 9112, section 6.3). Such a connection is never reused, so nothing needs
+ * to know how much of the body is left.
+ * */
+class close_delimited_source_impl : public data_source_impl {
+    input_stream<char>& _inp;
+public:
+    explicit close_delimited_source_impl(input_stream<char>& inp)
+        : _inp(inp) {
+    }
+
+    virtual future<temporary_buffer<char>> get() override {
+        return _inp.read();
+    }
+
+    virtual future<> close() override {
+        return make_ready_future<>();
+    }
+};
+
+/*
  * An input_stream wrapper that decodes a request body
  * with "chunked" encoding.
  * */
