@@ -61,13 +61,14 @@ class posix_file_handle_impl : public seastar::file_handle_impl {
     const nowait_mode _nowait_works;
     bool _durable;
     bool _aio_fdatasync;
+    bool _unaligned_short_read_is_eof;
 public:
     posix_file_handle_impl(int fd, open_flags f, std::atomic<unsigned>* refcount, dev_t device_id,
             uint32_t memory_dma_alignment,
             uint32_t disk_read_dma_alignment,
             uint32_t disk_write_dma_alignment,
             uint32_t disk_overwrite_dma_alignment,
-            nowait_mode nowait_works, bool durable, bool aio_fdatasync)
+            nowait_mode nowait_works, bool durable, bool aio_fdatasync, bool unaligned_short_read_is_eof)
             : _fd(fd), _refcount(refcount), _device_id(device_id), _open_flags(f)
             , _memory_dma_alignment(memory_dma_alignment)
             , _disk_read_dma_alignment(disk_read_dma_alignment)
@@ -76,6 +77,7 @@ public:
             , _nowait_works(nowait_works)
             , _durable(durable)
             , _aio_fdatasync(aio_fdatasync)
+            , _unaligned_short_read_is_eof(unaligned_short_read_is_eof)
     {
     }
     virtual ~posix_file_handle_impl();
@@ -90,6 +92,9 @@ class posix_file_impl : public file_impl {
     const nowait_mode _nowait_works;
     const bool _durable;
     const bool _aio_fdatasync;
+    // Whether a short read that stops at a position that is not a multiple
+    // of the sector size got to the end of the file. See fs_info.
+    const bool _unaligned_short_read_is_eof;
     const dev_t _device_id;
     io_queue& _io_queue;
     const open_flags _open_flags;
@@ -102,7 +107,7 @@ protected:
             uint32_t disk_read_dma_alignment,
             uint32_t disk_write_dma_alignment,
             uint32_t disk_overwrite_dma_alignment,
-            nowait_mode nowait_works, bool durable, bool aio_fdatasync);
+            nowait_mode nowait_works, bool durable, bool aio_fdatasync, bool unaligned_short_read_is_eof);
 public:
     virtual ~posix_file_impl() override;
     future<> flush() noexcept override;
@@ -181,8 +186,8 @@ public:
     posix_file_real_impl(int fd, open_flags of, file_open_options options, const internal::fs_info& fsi, dev_t device_id)
         : posix_file_impl(fd, of, std::move(options), device_id, fsi) {}
     posix_file_real_impl(int fd, open_flags of, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync)
-        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync) {}
+            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync, bool unaligned_short_read_is_eof)
+        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync, unaligned_short_read_is_eof) {}
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override;
@@ -302,8 +307,8 @@ public:
     blockdev_file_impl(int fd, open_flags f, file_open_options options, const internal::fs_info& fsi, dev_t device_id)
         : posix_file_impl(fd, f, options, device_id, fsi) {}
     blockdev_file_impl(int fd, open_flags of, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync)
-        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync) {}
+            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync, bool unaligned_short_read_is_eof)
+        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync, unaligned_short_read_is_eof) {}
 
     future<> truncate(uint64_t length) noexcept override;
     future<> discard(uint64_t offset, uint64_t length) noexcept override;
