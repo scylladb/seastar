@@ -23,7 +23,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <ratio>
+#include <sstream>
+#include <seastar/core/app-template.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/testing/random.hh>
@@ -694,6 +697,39 @@ SEASTAR_THREAD_TEST_CASE(test_tb_params) {
         BOOST_CHECK(within_margin(bandwidth_read, d.read_bytes_rate));
         BOOST_CHECK(within_margin(bandwidth_write, d.write_bytes_rate));
     }
+}
+
+// Returns what disk_config_params::parse_config() logs, given the
+// --io-properties option, or without it.
+static std::string parse_config_log(std::optional<std::string> io_properties) {
+    app_template::seastar_options opts;
+    if (io_properties) {
+        opts.smp_opts.io_properties.set_value(*io_properties);
+    }
+    std::ostringstream log;
+    auto saved_level = seastar_logger.level();
+    seastar_logger.set_level(log_level::info);
+    logger::set_ostream(log);
+    auto restore_log = defer([saved_level] () noexcept {
+        logger::set_ostream(std::cerr);
+        seastar_logger.set_level(saved_level);
+    });
+    internal::disk_config_params(2).parse_config(opts.smp_opts, opts.reactor_opts);
+    return log.str();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_no_io_properties_message) {
+    // Check that a program without I/O properties logs that it has none.
+    BOOST_CHECK_NE(parse_config_log(std::nullopt).find("No I/O properties"), std::string::npos);
+    // Check that a program whose I/O properties list a disk doesn't log it,
+    // although it also has a queue for the disks that they don't list.
+    auto io_properties = "disks:\n"
+            "  - mountpoint: /\n"
+            "    read_iops: 100000\n"
+            "    read_bandwidth: 1G\n"
+            "    write_iops: 100000\n"
+            "    write_bandwidth: 1G\n";
+    BOOST_CHECK_EQUAL(parse_config_log(io_properties).find("No I/O properties"), std::string::npos);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_unconfigured_io_queue) {

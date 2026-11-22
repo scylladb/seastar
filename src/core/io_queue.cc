@@ -748,6 +748,17 @@ io_group::io_group(io_queue::config io_cfg, unsigned nr_queues)
     auto lvl = goal > 1.1 * _config.rate_limit_duration ? log_level::warn : log_level::debug;
     io_log.log(lvl, "IO queue uses {:.2f}ms latency goal for {}", goal.count() * 1000, _config.mountpoint);
 
+    // Without the disk's rates (no I/O properties were given, or they don't
+    // list this disk), every request costs nothing, so the scheduler never
+    // makes a request wait, and every request length fits: the search below
+    // would only reach its cut-off, and log about it. _max_request_length
+    // keeps its default, request_length_limit. When no I/O properties were
+    // given at all, disk_config_params::parse_config() says so.
+    if (_config.req_count_rate == std::numeric_limits<unsigned long>::max() &&
+            _config.blocks_count_rate == std::numeric_limits<unsigned long>::max()) {
+        return;
+    }
+
     /*
      * The maximum request size shouldn't result in the capacity that would
      * be larger than the group's replenisher limit.
