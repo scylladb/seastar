@@ -1081,6 +1081,23 @@ SEASTAR_TEST_CASE(test_file_system_space) {
     });
 }
 
+// When std::filesystem::space() fails, it doesn't return -1 and set errno
+// like a system call: it reports the error in its error_code argument, and
+// returns a space_info filled with -1. Check that file_system_space() of a
+// path which doesn't exist fails, instead of returning those values.
+// The name is passed as a temporary string, which is destroyed before
+// file_system_space() resolves, to check that the error still names the
+// path.
+SEASTAR_TEST_CASE(test_file_system_space_missing_path) {
+    return tmp_dir::do_with_thread([] (tmp_dir& t) {
+        auto name = (t.get_path() / "missing").native();
+        auto f = file_system_space(std::string(name));
+        BOOST_REQUIRE_EXCEPTION(f.get(), std::filesystem::filesystem_error, [&] (const std::filesystem::filesystem_error& e) {
+            return e.path1() == name;
+        });
+    });
+}
+
 #include "../src/core/file-impl.hh"
 
 namespace seastar::testing {
