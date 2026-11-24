@@ -127,6 +127,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/core/smp_options.hh>
+#include <seastar/core/stall_detector.hh>
 #include <seastar/core/stall_sampler.hh>
 #include <seastar/core/task.hh>
 #include <seastar/core/thread.hh>
@@ -1219,6 +1220,8 @@ void reactor::start_handling_signal() {
 
 namespace internal {
 
+constinit thread_local std::atomic_flag g_stall_detector_suppress_backtrace{};
+
 cpu_stall_detector::cpu_stall_detector(cpu_stall_detector_config cfg)
         : _shard_id(this_shard_id()) {
     // glib's backtrace() calls dlopen("libgcc_s.so.1") once to resolve unwind related symbols.
@@ -1533,8 +1536,8 @@ void cpu_stall_detector::generate_trace() {
     buf.append(" ms");
     if (std::uncaught_exceptions() > 0) {
         buf.append(", backtrace omitted (uncaught exception in progress)\n");
-    } else if (thread_impl::is_context_switch_in_progress()) {
-        buf.append(", backtrace omitted (context switch in progress)\n");
+    } else if (stall_detector_backtrace_suppressed()) {
+        buf.append(", backtrace omitted (stall_detector_suppress_backtrace)\n");
     } else {
         print_with_backtrace(buf, _config.oneline);
     }

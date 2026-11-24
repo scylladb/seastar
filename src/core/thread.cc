@@ -38,6 +38,7 @@
 #include <seastar/core/thread.hh>
 #include <seastar/util/std-compat.hh>
 #include <seastar/core/posix.hh>
+#include <seastar/core/stall_detector.hh>
 #include <seastar/core/internal/current_task.hh>
 #include <seastar/util/assert.hh>
 
@@ -47,20 +48,6 @@ namespace seastar {
 
 thread_local jmp_buf_link g_unthreaded_context;
 thread_local jmp_buf_link* g_current_context;
-
-namespace {
-thread_local std::atomic_flag g_context_switch_in_progress{};
-
-inline void begin_context_switch() noexcept {
-    g_context_switch_in_progress.test_and_set(std::memory_order_relaxed);
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-}
-
-inline void end_context_switch() noexcept {
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    g_context_switch_in_progress.clear(std::memory_order_relaxed);
-}
-}
 
 #ifdef SEASTAR_ASAN_ENABLED
 
@@ -90,7 +77,7 @@ thread_local jmp_buf_link* g_previous_context;
 
 void jmp_buf_link::initial_switch_in(ucontext_t* initial_context, const void* stack_bottom, size_t stack_size)
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     auto prev = std::exchange(g_current_context, this);
     link = prev;
     g_previous_context = prev;
@@ -98,12 +85,12 @@ void jmp_buf_link::initial_switch_in(ucontext_t* initial_context, const void* st
     swapcontext(&prev->context, initial_context);
     __sanitizer_finish_switch_fiber(g_current_context->fake_stack, &g_previous_context->stack_bottom,
                                     &g_previous_context->stack_size);
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 void jmp_buf_link::switch_in()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     auto prev = std::exchange(g_current_context, this);
     link = prev;
     g_previous_context = prev;
@@ -111,12 +98,12 @@ void jmp_buf_link::switch_in()
     swapcontext(&prev->context, &context);
     __sanitizer_finish_switch_fiber(g_current_context->fake_stack, &g_previous_context->stack_bottom,
                                     &g_previous_context->stack_size);
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 void jmp_buf_link::switch_out()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     g_current_context = link;
     g_previous_context = this;
     __sanitizer_start_switch_fiber(&fake_stack, g_current_context->stack_bottom,
@@ -124,7 +111,7 @@ void jmp_buf_link::switch_out()
     swapcontext(&context, &g_current_context->context);
     __sanitizer_finish_switch_fiber(g_current_context->fake_stack, &g_previous_context->stack_bottom,
                                     &g_previous_context->stack_size);
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 void jmp_buf_link::initial_switch_in_completed()
@@ -132,12 +119,12 @@ void jmp_buf_link::initial_switch_in_completed()
     // This is a new thread and it doesn't have the fake stack yet. ASan will
     // create it lazily, for now just pass nullptr.
     __sanitizer_finish_switch_fiber(nullptr, &g_previous_context->stack_bottom, &g_previous_context->stack_size);
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 void jmp_buf_link::final_switch_out()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     g_current_context = link;
     g_previous_context = this;
     // Since the thread is about to die we pass nullptr as fake_stack_save argument
@@ -150,44 +137,44 @@ void jmp_buf_link::final_switch_out()
 
 inline void jmp_buf_link::initial_switch_in(ucontext_t* initial_context, const void*, size_t)
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     auto prev = std::exchange(g_current_context, this);
     link = prev;
     if (setjmp(prev->jmpbuf) == 0) {
         setcontext(initial_context);
     }
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 inline void jmp_buf_link::switch_in()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     auto prev = std::exchange(g_current_context, this);
     link = prev;
     if (setjmp(prev->jmpbuf) == 0) {
         longjmp(jmpbuf, 1);
     }
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 inline void jmp_buf_link::switch_out()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     g_current_context = link;
     if (setjmp(jmpbuf) == 0) {
         longjmp(g_current_context->jmpbuf, 1);
     }
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 inline void jmp_buf_link::initial_switch_in_completed()
 {
-    end_context_switch();
+    end_stall_detector_suppress_backtrace();
 }
 
 inline void jmp_buf_link::final_switch_out()
 {
-    begin_context_switch();
+    begin_stall_detector_suppress_backtrace();
     g_current_context = link;
     longjmp(g_current_context->jmpbuf, 1);
 }
@@ -371,13 +358,8 @@ void switch_out(thread_context* from) {
     from->switch_out();
 }
 
-bool is_context_switch_in_progress() noexcept {
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-    return g_context_switch_in_progress.test(std::memory_order_relaxed);
-}
-
 void init() {
-    g_context_switch_in_progress.clear(std::memory_order_seq_cst);
+    internal::g_stall_detector_suppress_backtrace.clear(std::memory_order_seq_cst);
     g_unthreaded_context.link = nullptr;
     g_unthreaded_context.thread = nullptr;
     g_current_context = &g_unthreaded_context;
