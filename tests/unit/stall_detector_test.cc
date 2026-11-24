@@ -25,6 +25,9 @@
 #include <seastar/core/reactor.hh>
 #include <seastar/core/thread_cputime_clock.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/core/metrics_api.hh>
+#include <seastar/core/thread.hh>
+#include <seastar/core/stall_detector.hh>
 #include <seastar/util/later.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -176,6 +179,82 @@ SEASTAR_THREAD_TEST_CASE(spin_in_kernel) {
     // doing 128K mmaps
     test_spin_with_body("kernel", [] { mmap_populate(128 * 1024); });
 }
+
+#ifdef __x86_64__
+// Spin for the given number of iterations with the stack pointer and the frame
+// pointer pointing into a different stack, without telling the unwinder. This
+// is the state of a hand-written stack switch, like glibc's swapcontext(),
+// between loading the new stack pointer and finishing the switch: the unwind
+// information of the running function doesn't describe it, so an unwinder
+// interrupted here takes words of the new stack as return addresses.
+[[gnu::noinline]] static void spin_on_other_stack(void* stack_top, uint64_t iterations) {
+    asm volatile(
+        "mov %%rsp, %%r12\n\t"
+        "mov %%rbp, %%r13\n\t"
+        "mov %1, %%rsp\n\t"
+        "mov %1, %%rbp\n\t"
+        "1:\n\t"
+        "dec %0\n\t"
+        "jnz 1b\n\t"
+        "mov %%r12, %%rsp\n\t"
+        "mov %%r13, %%rbp\n\t"
+        // Fixed registers: with "r", the compiler could choose rbp, which
+        // this code overwrites.
+        : "+c"(iterations)
+        : "D"(stack_top)
+        : "r12", "r13", "cc", "memory");
+}
+
+// The number of stalls this shard's stall detector reported.
+static uint64_t reported_stalls() {
+    namespace smi = seastar::metrics::impl;
+    auto values = smi::get_values();
+    const auto& metadata = *values->metadata;
+    for (size_t i = 0; i < metadata.size(); i++) {
+        if (metadata[i].mf.name == "stall_detector_reported") {
+            return values->values[i][0].i();
+        }
+    }
+    BOOST_FAIL("stall_detector_reported metric not found");
+    return 0;
+}
+
+// An application which switches stacks by itself puts the switch between
+// begin_stall_detector_suppress_backtrace() and
+// end_stall_detector_suppress_backtrace(), and then a stall in the middle of
+// the switch is reported without a backtrace - a backtrace would follow the
+// new stack's words as return addresses, and crash in the unwinder when one
+// isn't a mapped address.
+SEASTAR_THREAD_TEST_CASE(stall_in_application_stack_switch) {
+    // A stack filled with a small value which isn't a mapped address, below
+    // and above the point where we switch to it.
+    std::vector<uintptr_t> stack(128 * 1024, 0xc1daa);
+    auto stack_top = reinterpret_cast<void*>(
+            reinterpret_cast<uintptr_t>(stack.data() + stack.size() / 2) & ~uintptr_t(15));
+    // Find how many iterations take 100ms of CPU time (which is what the stall
+    // detector measures), more than the threshold below. The calibration spin
+    // is also between begin_stall_detector_suppress_backtrace() and
+    // end_stall_detector_suppress_backtrace(), in case it is long enough to
+    // be reported as a stall.
+    constexpr uint64_t calibration_iterations = 10'000'000;
+    auto start = thread_cputime_clock::now();
+    begin_stall_detector_suppress_backtrace();
+    spin_on_other_stack(stack_top, calibration_iterations);
+    end_stall_detector_suppress_backtrace();
+    auto calibration_time = thread_cputime_clock::now() - start;
+    uint64_t iterations = calibration_iterations * (std::chrono::duration<double>(100ms) / calibration_time);
+
+    temporary_stall_detector_settings tsds(10ms);
+    // The new threshold takes effect in the next task
+    thread::yield();
+    auto reported_before = reported_stalls();
+    begin_stall_detector_suppress_backtrace();
+    spin_on_other_stack(stack_top, iterations);
+    end_stall_detector_suppress_backtrace();
+    // We didn't crash, and the stall was reported
+    BOOST_REQUIRE_GT(reported_stalls(), reported_before);
+}
+#endif
 
 // This test reproduces the issue described in https://github.com/scylladb/seastar/issues/2697
 // The issue is reproduced most quickly using the following arguments:
