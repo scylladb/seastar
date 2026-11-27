@@ -32,12 +32,15 @@
 #include <seastar/core/thread.hh>
 #include <seastar/core/timer.hh>
 
+#include <seastar/util/log.hh>
 #include <seastar/util/variant_utils.hh>
 
 #include "../core/crypto.hh"
 #include "tls-impl.hh"
 
 namespace seastar {
+
+logger tls_log("tls");
 
 future<file_result> read_fully(const sstring& name, const sstring& what) {
     return open_file_dma(name, open_flags::ro).then([name = name](file f) mutable {

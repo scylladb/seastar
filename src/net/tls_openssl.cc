@@ -72,8 +72,6 @@ template <> struct fmt::formatter<seastar::tls::openssl_session> : public fmt::f
 
 namespace seastar {
 
-static logger tls_log("tls");
-
 enum class openssl_errc : int{};
 
 }
