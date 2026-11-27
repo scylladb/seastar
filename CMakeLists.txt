@@ -1186,6 +1186,29 @@ if (Seastar_GNUTLS)
   list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_GNUTLS)
   target_link_libraries (seastar
     PRIVATE GnuTLS::gnutls)
+  # Only p11-kit's PKCS #11 headers, to read an attribute gnutls does not expose
+  # when keeping a copy of the system trust store in memory; nothing is linked.
+  # The copy also needs gnutls' own PKCS #11 support, which a gnutls built
+  # --without-p11-kit (as the cooking recipe does) leaves out.
+  find_package (PkgConfig REQUIRED)
+  pkg_check_modules (p11-kit QUIET p11-kit-1)
+  if (p11-kit_FOUND)
+    include (CheckCXXSymbolExists)
+    include (CMakePushCheckState)
+    cmake_push_check_state (RESET)
+    set (CMAKE_REQUIRED_LIBRARIES GnuTLS::gnutls)
+    check_cxx_symbol_exists (gnutls_pkcs11_obj_list_import_url4 gnutls/pkcs11.h Seastar_GNUTLS_HAS_PKCS11)
+    cmake_pop_check_state ()
+  endif ()
+  if (NOT p11-kit_FOUND)
+    message (STATUS "p11-kit headers not found: the system trust store is not copied into memory")
+  elseif (NOT Seastar_GNUTLS_HAS_PKCS11)
+    message (STATUS "GnuTLS has no PKCS #11 support: the system trust store is not copied into memory")
+  else ()
+    list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_P11_KIT)
+    target_include_directories (seastar
+      PRIVATE ${p11-kit_INCLUDE_DIRS})
+  endif ()
 endif ()
 
 if (Seastar_OPENSSL)
