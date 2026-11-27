@@ -28,6 +28,12 @@
 #include <span>
 #include <unordered_set>
 #include <numeric>
+#include <mutex>
+#include <map>
+#include <optional>
+#include <set>
+#include <string_view>
+#include <vector>
 
 #include <seastar/util/assert.hh>
 
@@ -35,6 +41,16 @@
 #include <sys/stat.h>
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
+#ifdef SEASTAR_HAVE_P11_KIT
+#include <gnutls/pkcs11.h>
+#include <gnutls/x509-ext.h>
+#include <p11-kit/pkcs11.h>
+#include <p11-kit/pkcs11x.h>
+// Defined by p11-kit 0.23.19 and later.
+#ifndef CKA_NSS_SERVER_DISTRUST_AFTER
+#define CKA_NSS_SERVER_DISTRUST_AFTER 0xce534373UL
+#endif
+#endif
 
 #include <seastar/core/internal/fmt.hh>
 
@@ -51,6 +67,7 @@
 #include "../core/crypto.hh"
 #include "tls-impl.hh"
 #include "tls_gnutls.hh"
+#include <seastar/util/defer.hh>
 #include <seastar/util/variant_utils.hh>
 #include <seastar/core/fsnotify.hh>
 
@@ -302,6 +319,269 @@ struct gnutls_datum : public gnutls_datum_t {
     }
 };
 
+#ifdef SEASTAR_HAVE_P11_KIT
+namespace {
+
+// Anchors of the system trust store, read once per process into memory.
+//
+// When gnutls' system trust is p11-kit's trust module, as on Fedora and RHEL,
+// gnutls keeps no certificates: every verification looks the chain up in the
+// module, a few PKCS #11 traversals per certificate, and every entry point of the
+// module runs under one process-wide mutex. A verification then costs several
+// milliseconds, and shards that verify at the same time queue on the mutex inside
+// the handshake task.
+//
+// gnutls verifies against its in-memory anchors first and asks the module only
+// when they do not lead to a signer, so the module stays attached as before and a
+// copy of its common anchors is added in memory. A chain that verifies against an
+// in-memory anchor skips the module's other checks, so only anchors for which
+// those checks cannot fail are copied: CAs trusted for TLS server authentication,
+// with no extension attached by p11-kit other than their extended key usage and
+// no distrust-after date. Everything else (a trusted end-entity certificate, a
+// root distrusted for certificates issued after a date, an anchor with attached
+// name constraints, an anchor added to the host later) is still verified through
+// the module. The module's blocklist is consulted only on that path, so nothing
+// is copied while the blocklist holds anything.
+//
+// The copy is not refreshed: until the process restarts, a chain to a copied
+// anchor keeps verifying after the anchor is removed from the host or a
+// certificate of the chain is added to the blocklist, as with a CA bundle file
+// loaded at startup. Chains to anchors that are not copied (for instance one
+// whose last sent certificate is cross-signed by a root that is not copied)
+// still look the issuer up in the module.
+using anchors = std::vector<std::vector<uint8_t>>;
+
+std::vector<uint8_t> export_der(gnutls_x509_crt_t crt) {
+    gnutls_datum_t der;
+    gtls_chk(gnutls_x509_crt_export2(crt, GNUTLS_X509_FMT_DER, &der));
+    auto release = defer([&der] () noexcept { gnutls_free(der.data); });
+    return std::vector<uint8_t>(der.data, der.data + der.size);
+}
+
+// The DER encodings of the CAs gnutls' system trust holds when it is a PKCS #11
+// trust module, empty when it is not. The module's URL can be narrower than all
+// trusted modules, and iterating the list lists the CAs it trusts under it.
+std::set<std::vector<uint8_t>> system_trust_module_cas() {
+    gnutls_x509_trust_list_t list;
+    gtls_chk(gnutls_x509_trust_list_init(&list, 0));
+    auto release = defer([list] () noexcept { gnutls_x509_trust_list_deinit(list, 1); });
+    gtls_chk(gnutls_x509_trust_list_add_system_trust(list, 0, 0));
+    // gnutls accepts one trust module URL per list, so a second one is refused
+    // only when the system trust already set one.
+    if (gnutls_x509_trust_list_add_trust_file(list, "pkcs11:", nullptr, GNUTLS_X509_FMT_DER, 0, 0) != GNUTLS_E_INVALID_REQUEST) {
+        return {};
+    }
+    std::set<std::vector<uint8_t>> result;
+    gnutls_x509_trust_list_iter_t iter = nullptr;
+    auto release_iter = defer([&iter] () noexcept {
+        if (iter) {
+            gnutls_x509_trust_list_iter_deinit(iter);
+        }
+    });
+    for (;;) {
+        gnutls_x509_crt_t crt;
+        auto r = gnutls_x509_trust_list_iter_get_ca(list, &iter, &crt);
+        if (r == GNUTLS_E_REQUESTED_DATA_NOT_AVAILABLE) {
+            return result;
+        }
+        gtls_chk(r);
+        auto release_crt = defer([crt] () noexcept { gnutls_x509_crt_deinit(crt); });
+        result.insert(export_der(crt));
+    }
+}
+
+bool allows_tls_server(std::string_view oid) {
+    return oid == GNUTLS_KP_TLS_WWW_SERVER || oid == GNUTLS_KP_ANY;
+}
+
+// Whether the module attaches nothing to the anchor but an extended key usage
+// that allows TLS server authentication, or nothing at all and the certificate's
+// own extended key usage allows it. Anything unexpected, including an error,
+// answers false and leaves the anchor to the module.
+bool plain_tls_server_anchor(gnutls_pkcs11_obj_t obj, gnutls_x509_crt_t crt) {
+    gnutls_x509_ext_st* exts = nullptr;
+    unsigned nexts = 0;
+    if (gnutls_pkcs11_obj_get_exts(obj, &exts, &nexts, 0) < 0) {
+        return false;
+    }
+    auto release = defer([&] () noexcept {
+        for (unsigned i = 0; i < nexts; ++i) {
+            gnutls_x509_ext_deinit(&exts[i]);
+        }
+        gnutls_free(exts);
+    });
+    std::optional<bool> attached;
+    for (unsigned i = 0; i < nexts; ++i) {
+        if (std::string_view(exts[i].oid) != GNUTLS_X509EXT_OID_EXTENDED_KEY_USAGE || attached) {
+            return false;
+        }
+        gnutls_x509_key_purposes_t purposes;
+        if (gnutls_x509_key_purpose_init(&purposes) < 0) {
+            return false;
+        }
+        auto release_purposes = defer([purposes] () noexcept { gnutls_x509_key_purpose_deinit(purposes); });
+        if (gnutls_x509_ext_import_key_purposes(&exts[i].data, purposes, 0) < 0) {
+            return false;
+        }
+        attached = false;
+        for (unsigned j = 0; ; ++j) {
+            gnutls_datum_t oid;
+            if (gnutls_x509_key_purpose_get(purposes, j, &oid) < 0) {
+                break;
+            }
+            if (allows_tls_server(std::string_view(reinterpret_cast<const char*>(oid.data), oid.size))) {
+                attached = true;
+            }
+        }
+    }
+    if (attached) {
+        return *attached;
+    }
+    for (unsigned i = 0; ; ++i) {
+        char oid[128];
+        size_t size = sizeof(oid);
+        auto r = gnutls_x509_crt_get_key_purpose_oid(crt, i, oid, &size, nullptr);
+        if (r == GNUTLS_E_REQUESTED_DATA_NOT_AVAILABLE) {
+            return i == 0;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (allows_tls_server(std::string_view(oid, size))) {
+            return true;
+        }
+    }
+}
+
+// Whether the module has no distrust-after date for the anchor. gnutls has no
+// call for it, so the attribute is read from the module directly.
+bool no_distrust_after(gnutls_pkcs11_obj_t obj) {
+    void* ptr = nullptr;
+    void* session = nullptr;
+    void* handle = nullptr;
+    if (gnutls_pkcs11_obj_get_ptr(obj, &ptr, &session, &handle, nullptr, 0) < 0 || !ptr) {
+        return false;
+    }
+    auto module = static_cast<CK_FUNCTION_LIST*>(ptr);
+    auto close = defer([module, session] () noexcept {
+        module->C_CloseSession(reinterpret_cast<CK_SESSION_HANDLE>(session));
+    });
+    unsigned char value[32];
+    CK_ATTRIBUTE attr = { CKA_NSS_SERVER_DISTRUST_AFTER, value, sizeof(value) };
+    auto rv = module->C_GetAttributeValue(reinterpret_cast<CK_SESSION_HANDLE>(session),
+            reinterpret_cast<CK_OBJECT_HANDLE>(handle), &attr, 1);
+    if (rv == CKR_ATTRIBUTE_TYPE_INVALID) {
+        return true;
+    }
+    // p11-kit stores CK_FALSE when there is no date.
+    return rv == CKR_OK && attr.ulValueLen == 1 && value[0] == 0;
+}
+
+// The DER encodings of the anchors to copy, empty when nothing should be copied.
+anchors read_plain_anchors() {
+    auto system_cas = system_trust_module_cas();
+    if (system_cas.empty()) {
+        return {};
+    }
+    constexpr unsigned list_flags = GNUTLS_PKCS11_OBJ_FLAG_PRESENT_IN_TRUSTED_MODULE | GNUTLS_PKCS11_OBJ_FLAG_CRT;
+
+    gnutls_pkcs11_obj_t* objs = nullptr;
+    unsigned nobjs = 0;
+    gtls_chk(gnutls_pkcs11_obj_list_import_url4(&objs, &nobjs, "pkcs11:", list_flags | GNUTLS_PKCS11_OBJ_FLAG_MARK_DISTRUSTED));
+    for (unsigned i = 0; i < nobjs; ++i) {
+        gnutls_pkcs11_obj_deinit(objs[i]);
+    }
+    gnutls_free(objs);
+    if (nobjs != 0) {
+        return {};
+    }
+
+    objs = nullptr;
+    nobjs = 0;
+    gtls_chk(gnutls_pkcs11_obj_list_import_url4(&objs, &nobjs, "pkcs11:",
+            list_flags | GNUTLS_PKCS11_OBJ_FLAG_MARK_CA | GNUTLS_PKCS11_OBJ_FLAG_MARK_TRUSTED));
+    auto release = defer([&] () noexcept {
+        for (unsigned i = 0; i < nobjs; ++i) {
+            gnutls_pkcs11_obj_deinit(objs[i]);
+        }
+        gnutls_free(objs);
+    });
+    // A certificate can be in several trusted modules, each attaching its own
+    // extensions, so it is copied only when every object holding it qualifies.
+    std::map<std::vector<uint8_t>, bool> plain;
+    for (unsigned i = 0; i < nobjs; ++i) {
+        // An object that cannot be read could be the copy of a certificate that
+        // carries restrictions, so then nothing is copied.
+        gnutls_x509_crt_t crt;
+        if (gnutls_x509_crt_init(&crt) < 0) {
+            return {};
+        }
+        auto release_crt = defer([crt] () noexcept { gnutls_x509_crt_deinit(crt); });
+        if (gnutls_x509_crt_import_pkcs11(crt, objs[i]) < 0) {
+            return {};
+        }
+        gnutls_datum_t der;
+        if (gnutls_x509_crt_export2(crt, GNUTLS_X509_FMT_DER, &der) < 0) {
+            return {};
+        }
+        auto release_der = defer([&der] () noexcept { gnutls_free(der.data); });
+        std::vector<uint8_t> bytes(der.data, der.data + der.size);
+        if (!system_cas.contains(bytes)) {
+            continue;
+        }
+        bool ok = plain_tls_server_anchor(objs[i], crt) && no_distrust_after(objs[i]);
+        auto it = plain.emplace(std::move(bytes), true).first;
+        it->second = it->second && ok;
+    }
+    anchors result;
+    for (auto& [bytes, ok] : plain) {
+        if (ok) {
+            result.push_back(bytes);
+        }
+    }
+    return result;
+}
+
+// Read on first use, by whichever shard gets there first; the others wait for it
+// rather than read the module at the same time, which would only contend on its
+// mutex. The copy only saves time, so when the module cannot be read nothing is
+// copied and verification goes through the module alone.
+const anchors& plain_system_trust_anchors() {
+    static std::mutex mutex;
+    static std::optional<anchors> cached;
+    std::lock_guard lock(mutex);
+    if (!cached) {
+        try {
+            cached = read_plain_anchors();
+        } catch (...) {
+            cached.emplace();
+        }
+    }
+    return *cached;
+}
+
+// An anchor that cannot be added is left to the module.
+void add_anchors(gnutls_certificate_credentials_t creds, const anchors& ders) {
+    gnutls_x509_trust_list_t tlist;
+    gnutls_certificate_get_trust_list(creds, &tlist);
+    for (auto& der : ders) {
+        gnutls_x509_crt_t crt;
+        if (gnutls_x509_crt_init(&crt) < 0) {
+            continue;
+        }
+        gnutls_datum_t d{const_cast<unsigned char*>(der.data()), unsigned(der.size())};
+        // add_cas() takes the certificate, also when it drops a duplicate; it
+        // returns how many it took.
+        if (gnutls_x509_crt_import(crt, &d, GNUTLS_X509_FMT_DER) < 0
+                || gnutls_x509_trust_list_add_cas(tlist, &crt, 1, GNUTLS_TL_NO_DUPLICATES) != 1) {
+            gnutls_x509_crt_deinit(crt);
+        }
+    }
+}
+
+}
+#endif
+
 namespace tls {
 
 class gnutls_provider_certificate_credentials_impl: public gnutlsobj, public credentials_impl {
@@ -368,6 +648,9 @@ public:
     future<> set_system_trust() override {
         return async([this] {
             gtls_chk(gnutls_certificate_set_x509_system_trust(_creds));
+#ifdef SEASTAR_HAVE_P11_KIT
+            add_anchors(_creds, plain_system_trust_anchors());
+#endif
             _load_system_trust = false; // should only do once, for whatever reason
         });
     }

@@ -1186,6 +1186,17 @@ if (Seastar_GNUTLS)
   list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_GNUTLS)
   target_link_libraries (seastar
     PRIVATE GnuTLS::gnutls)
+  # Only p11-kit's PKCS #11 headers, to read an attribute gnutls does not expose
+  # when keeping a copy of the system trust store in memory; nothing is linked.
+  find_package (PkgConfig REQUIRED)
+  pkg_check_modules (p11-kit QUIET p11-kit-1)
+  if (p11-kit_FOUND)
+    list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_P11_KIT)
+    target_include_directories (seastar
+      PRIVATE ${p11-kit_INCLUDE_DIRS})
+  else ()
+    message (STATUS "p11-kit headers not found: the system trust store is not copied into memory")
+  endif ()
 endif ()
 
 if (Seastar_OPENSSL)
