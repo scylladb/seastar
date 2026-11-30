@@ -24,7 +24,7 @@
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/util/tmp_file.hh>
 
-#include <seastar/core/internal/estimated_histogram.hh>
+#include <seastar/core/estimated_histogram.hh>
 
 using namespace seastar;
 
@@ -107,8 +107,8 @@ using data_type = seastar::metrics::impl::data_type;
 
 struct metrics_perf_fixture {
 
-    static constexpr uint64_t histo_min = 1, histo_max = 1000000;
-    using histo_type = sm::internal::approximate_exponential_histogram<histo_min, histo_max, 1>;
+    static constexpr uint64_t histo_min = 1, histo_max = 1 << 20;
+    using histo_type = sm::approximate_exponential_histogram<histo_min, histo_max, 1>;
     const int histo_buckets = histo_type{}.find_bucket_index(-1) + 1;
 
     const filter_t always_true = [](auto& mi){ return true; };

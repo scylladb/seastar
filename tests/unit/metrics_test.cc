@@ -33,7 +33,6 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/estimated_histogram.hh>
-#include <seastar/core/internal/estimated_histogram.hh>
 #include <seastar/testing/random.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -462,8 +461,8 @@ SEASTAR_THREAD_TEST_CASE(test_relabel_enable_disable_skip_when_empty) {
 SEASTAR_THREAD_TEST_CASE(test_estimated_histogram) {
     using namespace seastar::metrics;
     using namespace std::chrono_literals;
-    internal::time_estimated_histogram histogram1;
-    internal::time_estimated_histogram histogram2;
+    time_estimated_histogram histogram1;
+    time_estimated_histogram histogram2;
     // The number of linearly-spaced buckets between consecutive powers of 2 in time_estimated_histogram.
     constexpr int PRECISION = 4;
 

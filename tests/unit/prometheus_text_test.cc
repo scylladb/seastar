@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <google/protobuf/io/coded_stream.h>
 #include <seastar/core/estimated_histogram.hh>
-#include <seastar/core/internal/estimated_histogram.hh>
 #include <seastar/core/iostream.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/metrics_api.hh>
@@ -100,8 +99,8 @@ struct test_config {
     bool protobuf = false;
 };
 
-static constexpr uint64_t histo_min = 1, histo_max = 1000000;
-using histo_type = sm::internal::approximate_exponential_histogram<histo_min, histo_max, 1>;
+static constexpr uint64_t histo_min = 1, histo_max = 1 << 20;
+using histo_type = sm::approximate_exponential_histogram<histo_min, histo_max, 1>;
 
 auto make_historgam() {
     auto histogram = std::make_shared<histo_type>();
@@ -112,8 +111,8 @@ auto make_historgam() {
 }
 
 struct prometheus_test_fixture {
-    static constexpr uint64_t histo_min = 1, histo_max = 1000000;
-    using histo_type = sm::internal::approximate_exponential_histogram<histo_min, histo_max, 1>;
+    static constexpr uint64_t histo_min = 1, histo_max = 1 << 20;
+    using histo_type = sm::approximate_exponential_histogram<histo_min, histo_max, 1>;
     const int histo_buckets = histo_type{}.find_bucket_index(-1) + 1;
 
     static constexpr size_t name_length = 10;
@@ -260,11 +259,12 @@ SEASTAR_TEST_CASE(test_histo_no_labels) {
     return prometheus_test_fixture::run_metrics_test(cfg, {},
         R"(# HELP seastar_group_1_metric_0 metric_0)" "\n"
         R"(# TYPE seastar_group_1_metric_0 histogram)" "\n"
-        R"(seastar_group_1_metric_0_sum{} 6420722)" "\n"
+        R"(seastar_group_1_metric_0_sum{} 3646472)" "\n"
         R"(seastar_group_1_metric_0_count{} 53)" "\n"
-        R"(seastar_group_1_metric_0_bucket{le="2.000000"} 3)" "\n"
-        R"(seastar_group_1_metric_0_bucket{le="4.000000"} 6)" "\n"
-        R"(seastar_group_1_metric_0_bucket{le="8.000000"} 8)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="1.000000"} 3)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="2.000000"} 5)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="4.000000"} 7)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="8.000000"} 9)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="16.000000"} 11)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="32.000000"} 14)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="64.000000"} 16)" "\n"
@@ -280,7 +280,8 @@ SEASTAR_TEST_CASE(test_histo_no_labels) {
         R"(seastar_group_1_metric_0_bucket{le="65536.000000"} 43)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="131072.000000"} 45)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="262144.000000"} 48)" "\n"
-        R"(seastar_group_1_metric_0_bucket{le="1000000.000000"} 51)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="524288.000000"} 51)" "\n"
+        R"(seastar_group_1_metric_0_bucket{le="1048576.000000"} 53)" "\n"
         R"(seastar_group_1_metric_0_bucket{le="+Inf"} 53)" "\n"
     );
 }
@@ -299,11 +300,12 @@ SEASTAR_TEST_CASE(test_basic_histogram) {
     return prometheus_test_fixture::run_metrics_test(cfg, {},
         R"(# HELP seastar_group_1_metric_0 metric_0)" "\n"
         R"(# TYPE seastar_group_1_metric_0 histogram)" "\n"
-        R"(seastar_group_1_metric_0_sum{label-0="label-0-0",shard="0"} 6420722)" "\n"
+        R"(seastar_group_1_metric_0_sum{label-0="label-0-0",shard="0"} 3646472)" "\n"
         R"(seastar_group_1_metric_0_count{label-0="label-0-0",shard="0"} 53)" "\n"
-        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="2.000000",shard="0"} 3)" "\n"
-        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="4.000000",shard="0"} 6)" "\n"
-        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="8.000000",shard="0"} 8)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="1.000000",shard="0"} 3)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="2.000000",shard="0"} 5)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="4.000000",shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="8.000000",shard="0"} 9)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="16.000000",shard="0"} 11)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="32.000000",shard="0"} 14)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="64.000000",shard="0"} 16)" "\n"
@@ -319,7 +321,8 @@ SEASTAR_TEST_CASE(test_basic_histogram) {
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="65536.000000",shard="0"} 43)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="131072.000000",shard="0"} 45)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="262144.000000",shard="0"} 48)" "\n"
-        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="1000000.000000",shard="0"} 51)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="524288.000000",shard="0"} 51)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="1048576.000000",shard="0"} 53)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="+Inf",shard="0"} 53)" "\n"
     );
 }
@@ -329,11 +332,12 @@ SEASTAR_TEST_CASE(test_basic_summary) {
     return prometheus_test_fixture::run_metrics_test(cfg, {},
         R"(# HELP seastar_group_1_metric_0 metric_0)" "\n"
         R"(# TYPE seastar_group_1_metric_0 summary)" "\n"
-        R"(seastar_group_1_metric_0_sum{shard="0"} 6420722)" "\n"
+        R"(seastar_group_1_metric_0_sum{shard="0"} 3646472)" "\n"
         R"(seastar_group_1_metric_0_count{shard="0"} 53)" "\n"
-        R"(seastar_group_1_metric_0{quantile="2.000000",shard="0"} 3)" "\n"
-        R"(seastar_group_1_metric_0{quantile="4.000000",shard="0"} 6)" "\n"
-        R"(seastar_group_1_metric_0{quantile="8.000000",shard="0"} 8)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1.000000",shard="0"} 3)" "\n"
+        R"(seastar_group_1_metric_0{quantile="2.000000",shard="0"} 5)" "\n"
+        R"(seastar_group_1_metric_0{quantile="4.000000",shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0{quantile="8.000000",shard="0"} 9)" "\n"
         R"(seastar_group_1_metric_0{quantile="16.000000",shard="0"} 11)" "\n"
         R"(seastar_group_1_metric_0{quantile="32.000000",shard="0"} 14)" "\n"
         R"(seastar_group_1_metric_0{quantile="64.000000",shard="0"} 16)" "\n"
@@ -349,7 +353,8 @@ SEASTAR_TEST_CASE(test_basic_summary) {
         R"(seastar_group_1_metric_0{quantile="65536.000000",shard="0"} 43)" "\n"
         R"(seastar_group_1_metric_0{quantile="131072.000000",shard="0"} 45)" "\n"
         R"(seastar_group_1_metric_0{quantile="262144.000000",shard="0"} 48)" "\n"
-        R"(seastar_group_1_metric_0{quantile="1000000.000000",shard="0"} 51)" "\n"
+        R"(seastar_group_1_metric_0{quantile="524288.000000",shard="0"} 51)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1048576.000000",shard="0"} 53)" "\n"
     );
 }
 
