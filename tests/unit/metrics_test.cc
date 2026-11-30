@@ -32,6 +32,7 @@
 #include <seastar/core/io_queue.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/estimated_histogram.hh>
 #include <seastar/core/internal/estimated_histogram.hh>
 #include <seastar/testing/random.hh>
 #include <seastar/testing/test_case.hh>
@@ -514,4 +515,143 @@ SEASTAR_THREAD_TEST_CASE(test_estimated_histogram) {
     for (size_t i = 33; i < 64; i++) {
         BOOST_CHECK_EQUAL(mh.buckets[i].count, 33 + i);
     }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_approximate_exponential_histogram) {
+    namespace sm = seastar::metrics;
+    using histo = sm::approximate_exponential_histogram<128, 1024, 4>;
+    BOOST_CHECK_EQUAL(histo::size(), 14);
+    BOOST_CHECK_EQUAL(histo::get_bucket_lower_limit(6), 320);
+    BOOST_CHECK_EQUAL(histo::get_bucket_upper_limit(6), 384);
+    // A bucket includes its upper limit, and not its lower limit
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(320), 5);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(321), 6);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(384), 6);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(128), 0);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(129), 1);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(1024), 12);
+    BOOST_CHECK_EQUAL(histo::find_bucket_index(1025), 13);
+
+    histo h;
+    BOOST_CHECK_EQUAL(h.min(), 0);
+    BOOST_CHECK_EQUAL(h.max(), 0);
+    BOOST_CHECK_EQUAL(h.mean(), 0);
+    BOOST_CHECK_EQUAL(h.quantile(0.5), 0);
+    h.add(100); // below Min, counted in the first bucket
+    h.add(330);
+    h.add(5000); // above Max, counted in the infinity bucket
+    BOOST_CHECK_EQUAL(h.get(0), 1);
+    BOOST_CHECK_EQUAL(h[6], 1);
+    BOOST_CHECK_EQUAL(h[13], 1);
+    BOOST_CHECK_EQUAL(h.count(), 3);
+    // The sum is exact, it does not depend on the bucket limits
+    BOOST_CHECK_EQUAL(h.sum(), 5430);
+    BOOST_CHECK_EQUAL(h.mean(), 1810);
+    BOOST_CHECK_EQUAL(h.min(), 0);
+    BOOST_CHECK_EQUAL(h.max(), std::numeric_limits<uint64_t>::max());
+    // The median of 100, 330 and 5000 is 330, which is in the bucket (320, 384]
+    BOOST_CHECK_EQUAL(h.quantile(0), 128);
+    BOOST_CHECK_EQUAL(h.quantile(0.5), 384);
+    BOOST_CHECK_EQUAL(h.quantile(1), 1024);
+    BOOST_CHECK_THROW(h.quantile(1.5), std::invalid_argument);
+
+    auto mh = h.to_metrics_histogram();
+    BOOST_CHECK_EQUAL(mh.sample_count, 3);
+    BOOST_CHECK_EQUAL(mh.sample_sum, 5430);
+    BOOST_REQUIRE_EQUAL(mh.buckets.size(), 13);
+    BOOST_CHECK_EQUAL(mh.buckets[0].upper_bound, 128);
+    BOOST_CHECK_EQUAL(mh.buckets[0].count, 1);
+    BOOST_CHECK_EQUAL(mh.buckets[12].upper_bound, 1024);
+    BOOST_CHECK_EQUAL(mh.buckets[12].count, 2);
+    // Native bucket 0 has the upper limit 1, so the one with the upper limit 128 is 7 * 4
+    BOOST_REQUIRE(mh.native_histogram);
+    BOOST_CHECK_EQUAL(mh.native_histogram->schema, 2);
+    BOOST_CHECK_EQUAL(mh.native_histogram->min_id, 28);
+
+    histo h2;
+    h2.add(800); // the last bucket but one below the infinity bucket
+    BOOST_CHECK_EQUAL(h2.quantile(0.5), 896);
+    BOOST_CHECK_EQUAL(h2.min(), 769);
+    BOOST_CHECK_EQUAL(h2.max(), 896);
+    h.merge(h2);
+    BOOST_CHECK_EQUAL(h.count(), 4);
+    BOOST_CHECK_EQUAL(h.sum(), 6230);
+
+    h.clear();
+    BOOST_CHECK_EQUAL(h.count(), 0);
+    BOOST_CHECK_EQUAL(h.sum(), 0);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_estimated_histogram_with_max) {
+    namespace sm = seastar::metrics;
+    using namespace std::chrono_literals;
+    // Min (1) is smaller than the precision (4), so the limits of the first buckets repeat:
+    // 1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16
+    sm::estimated_histogram_with_max<16> h;
+    BOOST_CHECK_EQUAL(h.size(), 18);
+    for (uint64_t v : {1, 2, 3, 5, 9, 100}) {
+        h.add(v);
+    }
+    BOOST_CHECK_EQUAL(h.count(), 6);
+    BOOST_CHECK_EQUAL(h.sum(), 120);
+
+    auto mh = h.to_metrics_histogram();
+    BOOST_CHECK_EQUAL(mh.sample_count, 6);
+    BOOST_CHECK_EQUAL(mh.sample_sum, 120);
+    // Every bucket is listed, including the ones that share a limit, so that
+    // bucket i is bucket min_id + i of the native histogram. An integer is
+    // counted in the first of the buckets that have it as their limit.
+    const std::vector<std::pair<double, uint64_t>> expected = {
+        {1, 1}, {1, 1}, {1, 1}, {1, 1}, {2, 2}, {2, 2}, {3, 3}, {3, 3}, {4, 3},
+        {5, 4}, {6, 4}, {7, 4}, {8, 4}, {10, 5}, {12, 5}, {14, 5}, {16, 5},
+    };
+    BOOST_REQUIRE_EQUAL(mh.buckets.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); i++) {
+        BOOST_CHECK_EQUAL(mh.buckets[i].upper_bound, expected[i].first);
+        BOOST_CHECK_EQUAL(mh.buckets[i].count, expected[i].second);
+    }
+    BOOST_REQUIRE(mh.native_histogram);
+    BOOST_CHECK_EQUAL(mh.native_histogram->schema, 2);
+    BOOST_CHECK_EQUAL(mh.native_histogram->min_id, 0);
+
+    // Durations are stored in microseconds
+    sm::estimated_histogram_with_max<1 << 20> latency;
+    latency.add(2ms);
+    latency.add_nano(3000);
+    BOOST_CHECK_EQUAL(latency.count(), 2);
+    BOOST_CHECK_EQUAL(latency.sum(), 2003);
+    // A negative duration is counted as zero, it must not wrap around
+    latency.add(-1ms);
+    BOOST_CHECK_EQUAL(latency.count(), 3);
+    BOOST_CHECK_EQUAL(latency.sum(), 2003);
+    BOOST_CHECK_EQUAL(latency.get(0), 1);
+    sm::time_estimated_histogram stalls;
+    stalls.add(-1ms);
+    BOOST_CHECK_EQUAL(stalls.get(0), 1);
+    BOOST_CHECK_EQUAL(stalls.sum(), 0);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_make_histogram_by_reference) {
+    namespace sm = seastar::metrics;
+    using namespace std::chrono_literals;
+    sm::time_estimated_histogram latency;
+    sm::metric_groups app_metrics;
+    app_metrics.add_group("histref", {
+        sm::make_histogram("first", latency, sm::description("first")),
+        sm::make_histogram("second", sm::description("second"), latency),
+    });
+    // Added after the registration: the metric reads the histogram itself, not a copy
+    latency.add(1ms);
+    latency.add(3ms);
+    auto values = seastar::metrics::impl::get_values();
+    int found = 0;
+    for (size_t i = 0; i < values->metadata->size(); ++i) {
+        if ((*values->metadata)[i].mf.name.starts_with("histref_")) {
+            const auto& h = values->values[i][0].get_histogram();
+            BOOST_CHECK_EQUAL(h.sample_count, 2);
+            BOOST_CHECK_EQUAL(h.sample_sum, 4000);
+            found++;
+        }
+    }
+    BOOST_CHECK_EQUAL(found, 2);
 }

@@ -18,6 +18,8 @@
 
 #include <boost/test/tools/old/interface.hpp>
 #include <cstddef>
+#include <google/protobuf/io/coded_stream.h>
+#include <seastar/core/estimated_histogram.hh>
 #include <seastar/core/internal/estimated_histogram.hh>
 #include <seastar/core/iostream.hh>
 #include <seastar/core/metrics.hh>
@@ -28,6 +30,7 @@
 #include <seastar/util/closeable.hh>
 
 #include "core/prometheus-impl.hh"
+#include "proto/metrics2.pb.h"
 #include "memory-data-sink.hh"
 
 #include <sstream>
@@ -93,6 +96,8 @@ struct test_config {
     // if set, HISTOGRAM and SUMMARY metrics return this value instead of
     // the one built by make_historgam()
     std::optional<sm::histogram> histogram;
+    // write the protobuf format instead of the text format
+    bool protobuf = false;
 };
 
 static constexpr uint64_t histo_min = 1, histo_max = 1000000;
@@ -114,6 +119,14 @@ struct prometheus_test_fixture {
     static constexpr size_t name_length = 10;
 
     static seastar::future<> run_metrics_test(test_config test_conf, prometheus::config config, std::string_view expected) {
+        auto actual = co_await get_metrics_output(test_conf, config);
+        BOOST_REQUIRE_MESSAGE(expected == actual,
+            fmt::format("actual output doesn't match expected\nexpected output:\n{}\nactual output:\n{}",
+            expected, actual));
+    }
+
+    // Registers the metrics that test_conf describes, and returns what a scrape of them writes
+    static seastar::future<std::string> get_metrics_output(test_config test_conf, prometheus::config config) {
 
         co_await smp::invoke_on_all([] {
             remove_existing_metrics();
@@ -194,15 +207,27 @@ struct prometheus_test_fixture {
             sp::details::write_body_args{
                 .filter = filter,
                 .family_filter = family_filter,
-                .use_protobuf_format = false,
+                .use_protobuf_format = test_conf.protobuf,
                 .show_help = test_conf.show_help,
                 .enable_aggregation = test_conf.aggregation_mode != aggr_mode::NO_AGGR
             },
             std::move(out));
 
-        BOOST_REQUIRE_MESSAGE(expected == ss.str(),
-            fmt::format("actual output doesn't match expected\nexpected output:\n{}\nactual output:\n{}",
-            expected, ss.str()));
+        co_return ss.str();
+    }
+
+    // Returns the histogram of the first metric in a scrape written in the protobuf format,
+    // which is a sequence of MetricFamily messages, each preceded by its length.
+    static seastar::future<io::prometheus::client::Histogram> get_protobuf_histogram(test_config test_conf) {
+        test_conf.protobuf = true;
+        auto body = co_await get_metrics_output(test_conf, {});
+        google::protobuf::io::CodedInputStream in(reinterpret_cast<const uint8_t*>(body.data()), body.size());
+        uint32_t length = 0;
+        BOOST_REQUIRE(in.ReadVarint32(&length));
+        io::prometheus::client::MetricFamily mf;
+        BOOST_REQUIRE(mf.ParseFromArray(body.data() + in.CurrentPosition(), length));
+        BOOST_REQUIRE_EQUAL(mf.metric_size(), 1);
+        co_return mf.metric(0).histogram();
     }
 };
 
@@ -350,6 +375,90 @@ SEASTAR_TEST_CASE(test_histogram_sum_precision) {
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="1.000000",shard="0"} 2)" "\n"
         R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="+Inf",shard="0"} 2)" "\n"
     );
+}
+
+// Consecutive buckets that share an upper bound, as a histogram of small
+// integers has, are reported as one bucket: the last of them.
+SEASTAR_TEST_CASE(test_histogram_repeated_upper_bound) {
+    test_config cfg{data_type::HISTOGRAM};
+    sm::histogram h;
+    h.sample_count = 5;
+    h.sample_sum = 14;
+    h.buckets = {{1, 1.0}, {1, 1.0}, {1, 2.0}, {3, 2.0}, {4, 3.0}};
+    cfg.histogram = h;
+    return prometheus_test_fixture::run_metrics_test(cfg, {},
+        R"(# HELP seastar_group_1_metric_0 metric_0)" "\n"
+        R"(# TYPE seastar_group_1_metric_0 histogram)" "\n"
+        R"(seastar_group_1_metric_0_sum{label-0="label-0-0",shard="0"} 14)" "\n"
+        R"(seastar_group_1_metric_0_count{label-0="label-0-0",shard="0"} 5)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="1.000000",shard="0"} 1)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="2.000000",shard="0"} 3)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="3.000000",shard="0"} 4)" "\n"
+        R"(seastar_group_1_metric_0_bucket{label-0="label-0-0",le="+Inf",shard="0"} 5)" "\n"
+    );
+}
+
+// In the protobuf format too, consecutive buckets that share an upper bound
+// are reported as one bucket.
+SEASTAR_TEST_CASE(test_protobuf_histogram_repeated_upper_bound) {
+    test_config cfg{data_type::HISTOGRAM};
+    sm::histogram h;
+    h.sample_count = 5;
+    h.sample_sum = 14;
+    h.buckets = {{1, 1.0}, {1, 1.0}, {1, 2.0}, {3, 2.0}, {4, 3.0}};
+    cfg.histogram = h;
+    auto mh = co_await prometheus_test_fixture::get_protobuf_histogram(cfg);
+    BOOST_CHECK_EQUAL(mh.sample_count(), 5);
+    BOOST_CHECK_EQUAL(mh.sample_sum(), 14);
+    BOOST_CHECK_EQUAL(mh.positive_span_size(), 0);
+    BOOST_REQUIRE_EQUAL(mh.bucket_size(), 3);
+    const std::vector<std::pair<double, uint64_t>> expected = {{1, 1}, {2, 3}, {3, 4}};
+    for (size_t i = 0; i < expected.size(); i++) {
+        BOOST_CHECK_EQUAL(mh.bucket(i).upper_bound(), expected[i].first);
+        BOOST_CHECK_EQUAL(mh.bucket(i).cumulative_count(), expected[i].second);
+    }
+}
+
+// A histogram that describes itself as a native histogram is reported as
+// one in the protobuf format: instead of bucket limits, it has the ids of
+// the non-empty buckets, where bucket 0 has the upper limit 1 and, with
+// schema 2, each power of 2 is split into 4 buckets.
+// This histogram has more buckets than integers can fall into, which is why
+// the bucket ids below are not consecutive.
+SEASTAR_TEST_CASE(test_protobuf_native_histogram) {
+    test_config cfg{data_type::HISTOGRAM};
+    sm::estimated_histogram_with_max<16> h;
+    for (uint64_t v : {1, 2, 2, 3, 4, 5, 8, 9, 16, 100}) {
+        h.add(v);
+    }
+    cfg.histogram = h.to_metrics_histogram();
+    auto mh = co_await prometheus_test_fixture::get_protobuf_histogram(cfg);
+    BOOST_CHECK_EQUAL(mh.sample_count(), 10);
+    BOOST_CHECK_EQUAL(mh.sample_sum(), 150);
+    BOOST_CHECK_EQUAL(mh.schema(), 2);
+    BOOST_CHECK_EQUAL(mh.bucket_size(), 0);
+
+    // A span is a run of non-empty buckets, that starts at an offset from
+    // the end of the previous one. A delta is the difference between the
+    // count of a non-empty bucket and the count of the previous one.
+    std::map<int, int64_t> count_by_id;
+    int id = 0;
+    int delta = 0;
+    int64_t count = 0;
+    for (const auto& span : mh.positive_span()) {
+        id += span.offset();
+        for (uint32_t i = 0; i < span.length(); i++) {
+            BOOST_REQUIRE_LT(delta, mh.positive_delta_size());
+            count += mh.positive_delta(delta++);
+            count_by_id[id++] = count;
+        }
+    }
+    BOOST_CHECK_EQUAL(delta, mh.positive_delta_size());
+    // The powers of 2 are native bucket limits, so 1, 2, 4, 8 and 16 are in
+    // buckets 0, 4, 8, 12 and 16. The value 100 is above the histogram's
+    // highest limit, and is only part of the sample count.
+    const std::map<int, int64_t> expected = {{0, 1}, {4, 2}, {6, 1}, {8, 1}, {9, 1}, {12, 1}, {13, 1}, {16, 1}};
+    BOOST_CHECK(count_by_id == expected);
 }
 
 SEASTAR_TEST_CASE(test_summary_sum_precision) {
