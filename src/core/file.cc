@@ -1411,7 +1411,9 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
                 fsi.append_challenged = false;
                 fsi.append_concurrency = 0;
                 fsi.fsync_is_exclusive = false;
-                fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
+                // NFS does not set FMODE_NOWAIT (except, since 7.2, on read-only
+                // NFSv3 files), so RWF_NOWAIT fails with EOPNOTSUPP under linux-aio.
+                fs_nowait_works = false;
                 break;
             case internal::fs_magic::ext4:
                 fsi.append_challenged = true;
