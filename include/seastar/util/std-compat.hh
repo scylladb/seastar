@@ -57,9 +57,10 @@ using source_location
 
 }
 
-#if defined(__GNUC__) && !defined(__clang__)
+#if defined(__GNUC__) && !defined(__clang__) && \
+    ((__GNUC__ == 15 && __GNUC_MINOR__ < 3) || (__GNUC__ == 16 && __GNUC_MINOR__ < 1))
 // GCC Workaround: Strip source_location to prevent ICE during RTL expansion.
-// See: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=114675
+// Fixed in GCC 15.3 and 16.1. See: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=121643
 #define SEASTAR_COROUTINE_LOC_PARAM
 #define SEASTAR_COROUTINE_LOC_STORE(promise) (void)0
 #else
