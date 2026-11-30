@@ -111,6 +111,7 @@ struct fs_info {
     bool fsync_is_exclusive;
     nowait_mode nowait_works;
     std::optional<alignments> align;
+    fs_quirks quirks;
 };
 
 };
@@ -145,6 +146,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options
         : _nowait_works(fsi.nowait_works)
         , _durable(options.durable)
         , _aio_fdatasync(engine().have_aio_fdatasync())
+        , _quirks(fsi.quirks)
         , _device_id(device_id)
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
@@ -165,7 +167,7 @@ posix_file_impl::~posix_file_impl() {
     }
     delete _refcount;
     if (_fd != -1) {
-        // Note: close() can be a blocking operation on NFS
+        // Note: close() can be a blocking operation on NFS; see close()
         ::close(_fd);
     }
 }
@@ -188,7 +190,7 @@ posix_file_impl::do_dup() {
     }
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
             _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment,
-            _nowait_works, _durable, _aio_fdatasync);
+            _nowait_works, _durable, _aio_fdatasync, _quirks);
     _refcount->fetch_add(1, std::memory_order_relaxed);
     return ret;
 }
@@ -198,11 +200,12 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* re
         uint32_t disk_read_dma_alignment,
         uint32_t disk_write_dma_alignment,
         uint32_t disk_overwrite_dma_alignment,
-        nowait_mode nowait_works, bool durable, bool aio_fdatasync)
+        nowait_mode nowait_works, bool durable, bool aio_fdatasync, internal::fs_quirks quirks)
         : _refcount(refcount)
         , _nowait_works(nowait_works)
         , _durable(durable)
         , _aio_fdatasync(aio_fdatasync)
+        , _quirks(quirks)
         , _device_id(device_id)
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
@@ -437,7 +440,9 @@ posix_file_impl::close() noexcept {
     delete _refcount;
     _refcount = nullptr;
     auto closed = make_ready_future<syscall_result<int>>(0, 0);
-    if ((_open_flags & open_flags_mode_mask) == open_flags::ro) {
+    // Closing a writable file may flush or commit data; closing a read-only
+    // file is cheap unless the filesystem says otherwise.
+    if ((_open_flags & open_flags_mode_mask) == open_flags::ro && !_quirks.close_may_block) {
         closed = futurize_invoke([fd] () noexcept {
             return wrap_syscall<int>(::close(fd));
         });
@@ -1159,7 +1164,7 @@ template <typename FileImpl>
 std::unique_ptr<seastar::file_handle_impl>
 posix_file_handle_impl<FileImpl>::clone() const {
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync, _quirks);
     if (_refcount) {
         _refcount->fetch_add(1, std::memory_order_relaxed);
     }
@@ -1170,7 +1175,7 @@ template <typename FileImpl>
 shared_ptr<file_impl>
 posix_file_handle_impl<FileImpl>::to_file() && {
     auto ret = ::seastar::make_shared<FileImpl>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync, _quirks);
     _fd = -1;
     _refcount = nullptr;
     return ret;
@@ -1427,6 +1432,8 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
                 // NFS does not set FMODE_NOWAIT (except, since 7.2, on read-only
                 // NFSv3 files), so RWF_NOWAIT fails with EOPNOTSUPP under linux-aio.
                 fs_nowait_works = false;
+                // NFSv4 sends a synchronous CLOSE RPC on the last close of a file.
+                fsi.quirks.close_may_block = true;
                 break;
             case internal::fs_magic::ext4:
                 fsi.append_challenged = true;
