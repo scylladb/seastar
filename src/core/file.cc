@@ -409,11 +409,17 @@ posix_file_impl::mmap(size_t length, mmap_prot prot, mmap_private priv, size_t o
 
 future<uint64_t>
 posix_file_impl::size() noexcept {
-    auto r = ::lseek(_fd, 0, SEEK_END);
-    if (r == -1) {
-        return make_exception_future<uint64_t>(std::system_error(errno, std::system_category()));
+    // lseek(SEEK_END) may block: on NFS it always revalidates the file
+    // size with the server for O_DIRECT files.
+    auto ret = co_await engine()._thread_pool->submit<syscall_result_extra<uint64_t>>(
+            internal::thread_pool_submit_reason::file_operation, [fd = _fd] {
+        auto r = ::lseek(fd, 0, SEEK_END);
+        return wrap_syscall(r == -1 ? -1 : 0, uint64_t(r));
+    });
+    if (ret.failed()) {
+        co_return coroutine::exception(ret.make_system_error_ptr());
     }
-    return make_ready_future<uint64_t>(r);
+    co_return ret.extra;
 }
 
 future<>
