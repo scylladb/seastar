@@ -1311,6 +1311,13 @@ internal::alignments filesystem_alignments(
             align.disk_write = std::max<unsigned>(da.d_miniosz, block_size);
             align.disk_overwrite = xfs_with_relaxed_overwrite_alignment ? da.d_miniosz : align.disk_write;
         }
+    } else if (fs_type == internal::fs_magic::nfs) {
+        // NFS direct I/O has no offset or length alignment requirements.
+        // f_bsize reports the negotiated wsize (typically 1MiB), which would
+        // inflate every read and pad every final write to that size.
+        align.disk_read = 1;
+        align.disk_write = 1;
+        align.disk_overwrite = 1;
     }
 
     // Common: apply physical_block_size override for all filesystems
