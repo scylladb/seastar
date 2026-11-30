@@ -377,7 +377,7 @@ posix_file_impl::allocate(uint64_t position, uint64_t length) noexcept {
 #ifdef FALLOC_FL_ZERO_RANGE
     // FALLOC_FL_ZERO_RANGE is fairly new, so don't fail if it's not supported.
     static bool supported = true;
-    if (!supported) {
+    if (!supported || !_quirks.preallocation) {
         co_return;
     }
     auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
@@ -1434,6 +1434,9 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
                 fs_nowait_works = false;
                 // NFSv4 sends a synchronous CLOSE RPC on the last close of a file.
                 fsi.quirks.close_may_block = true;
+                // FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE is not supported, and
+                // preallocation on the client is meaningless anyway.
+                fsi.quirks.preallocation = false;
                 break;
             case internal::fs_magic::ext4:
                 fsi.append_challenged = true;

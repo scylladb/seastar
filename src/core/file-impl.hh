@@ -56,6 +56,8 @@ struct fs_quirks {
     // close() may block even for a read-only file (e.g. NFSv4 sends a
     // synchronous CLOSE RPC), so it must not run in the reactor thread.
     bool close_may_block = false;
+    // allocate() should attempt preallocation; if false, it is a no-op.
+    bool preallocation = true;
 };
 
 }
