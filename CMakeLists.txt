@@ -969,6 +969,7 @@ endif ()
 
 # Link with fuzzer instrumentation for Fuzz builds
 if (CMAKE_BUILD_TYPE STREQUAL "Fuzz")
+  set (Seastar_FUZZ ON)
   find_package (Sanitizers REQUIRED COMPONENTS fuzzer)
   target_link_libraries (seastar
     PUBLIC Sanitizers::fuzzer)
