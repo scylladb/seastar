@@ -311,10 +311,15 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
     size_t length = 0;
     size_t last_bucket_id = 0;
     ::io::prometheus::client::BucketSpan* bucket_span = nullptr;
-    for (auto b : h.buckets) {
+    // The values above the limit of the last bucket are in no bucket, only in
+    // the sample count. Prometheus takes a count that is higher than the total
+    // of the buckets for observations of NaN, so these values are reported in
+    // one more bucket, the one that follows the last.
+    for (size_t i = 0; i <= h.buckets.size(); i++) {
+        double bucket_count = i < h.buckets.size() ? h.buckets[i].count : h.sample_count;
         // Metrics histograms are aggregated histograms
         // A non empty bucket is bigger than the previous one
-        if (count < b.count) {
+        if (count < bucket_count) {
             // If we are not part of an existing bucket-span, create one
             if (!bucket_span) {
                 bucket_span = mh->add_positive_span();
@@ -322,8 +327,8 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
                 length = 0;
             }
             length++;
-            mh->add_positive_delta(b.count - count - last_bucket);
-            last_bucket = b.count - count;
+            mh->add_positive_delta(bucket_count - count - last_bucket);
+            last_bucket = bucket_count - count;
         } else {
             // The current bucket is empty, if there is an existing bucket-span
             // set its length
@@ -333,7 +338,7 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
                 last_bucket_id = id;
             }
         }
-        count = b.count;
+        count = bucket_count;
         id++;
     }
     // maybe there is an open bucket span (the last bucket was part of a bucket-span)

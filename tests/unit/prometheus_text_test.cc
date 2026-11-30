@@ -456,8 +456,9 @@ SEASTAR_TEST_CASE(test_protobuf_native_histogram) {
     BOOST_CHECK_EQUAL(delta, mh.positive_delta_size());
     // The powers of 2 are native bucket limits, so 1, 2, 4, 8 and 16 are in
     // buckets 0, 4, 8, 12 and 16. The value 100 is above the histogram's
-    // highest limit, and is only part of the sample count.
-    const std::map<int, int64_t> expected = {{0, 1}, {4, 2}, {6, 1}, {8, 1}, {9, 1}, {12, 1}, {13, 1}, {16, 1}};
+    // highest limit, 16, and is reported in the bucket that follows it: left
+    // out of the buckets, it would count as an observation of NaN.
+    const std::map<int, int64_t> expected = {{0, 1}, {4, 2}, {6, 1}, {8, 1}, {9, 1}, {12, 1}, {13, 1}, {16, 1}, {17, 1}};
     BOOST_CHECK(count_by_id == expected);
 }
 

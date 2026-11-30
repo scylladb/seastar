@@ -364,7 +364,7 @@ public:
      * min_id + i. As the limits are not exactly those of a native histogram
      * (see "Buckets distribution" above), this is an approximation. Values
      * lower than Min, zero included, are reported in the native bucket that
-     * ends at Min.
+     * ends at Min, and values higher than Max in the one that starts at Max.
      */
     histogram to_metrics_histogram() const {
         histogram res;
