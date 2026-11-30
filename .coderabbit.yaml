@@ -12,3 +12,11 @@ reviews:
   # description is the author's cover letter, and becomes the message of
   # the merge commit.
   high_level_summary_in_walkthrough: true
+  # Request changes for blocking findings, and approve the pull request
+  # once they are resolved, the latest commit is reviewed, and pre-merge
+  # checks pass.
+  auto_approvals:
+    enabled: true
+    # Let authors use "@coderabbitai approve" and "@coderabbitai resolve"
+    # on their own pull requests.
+    allow_author_approval: true
