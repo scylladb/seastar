@@ -164,6 +164,11 @@ future<connection::reply_ptr> connection::recv_reply(skip what, bool in_skip_loo
             }
             sstring length_header = resp->get_header("Content-Length");
             resp->content_length = strtol(length_header.c_str(), nullptr, 10);
+            // The connection no longer speaks HTTP/1.1 after a 101 Switching Protocols.
+            if (resp->_status == reply::status_type::switching_protocols) {
+                _persistent = false;
+                _no_more_requests = "it switched protocols";
+            }
             return make_ready_future<reply_ptr>(std::move(resp));
         });
     });
@@ -183,6 +188,9 @@ future<connection::reply_ptr> connection::recv_final_reply() {
 }
 
 future<connection::reply_ptr> connection::do_make_request(const request& req) {
+    if (_no_more_requests) {
+        return make_exception_future<reply_ptr>(std::runtime_error(format("the connection can't carry another request: {}", _no_more_requests)));
+    }
     return send_request_head(req).then([this, &req] {
         return maybe_wait_for_continue(req).then([this, &req] (reply_ptr cont) {
             if (cont) {

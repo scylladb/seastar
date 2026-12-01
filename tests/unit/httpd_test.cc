@@ -1296,6 +1296,19 @@ SEASTAR_TEST_CASE(test_client_bodyless_reply_with_content_length) {
     });
 }
 
+// The listen options of a test server that real sockets reach: a port of its own, served by this shard.
+static listen_options local_listen_options() {
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.set_fixed_cpu(this_shard_id());
+    return lo;
+}
+
+// Listens on a local port, for a test whose client and server need real sockets.
+static server_socket listen_locally() {
+    return seastar::listen(socket_address(ipv4_addr("127.0.0.1", 0)), local_listen_options());
+}
+
 // An abort source that aborts by itself after a while, so that a request the test expects to end, but which
 // would wait forever, fails the test rather than hanging it.
 class request_deadline {
@@ -1447,6 +1460,142 @@ SEASTAR_THREAD_TEST_CASE(test_client_reuses_a_connection_after_a_skipped_reply_b
 // Unless it closes the connection (RFC 9112 section 9.6).
 SEASTAR_THREAD_TEST_CASE(test_client_doesnt_reuse_a_connection_closed_by_a_skipped_reply) {
     BOOST_REQUIRE_EQUAL(connections_for_requests_after("HTTP/1.1 103 Early Hints\r\nConnection: close\r\n\r\n"), 2);
+}
+
+// A request that asks to switch to the protocol the tests' servers answer 101 with.
+static http::request make_upgrade_request() {
+    auto req = http::request::make("GET", "test", "/test");
+    req._headers["Connection"] = "Upgrade";
+    req._headers["Upgrade"] = "test";
+    return req;
+}
+
+// A 101 Switching Protocols is returned, also after an interim response, and the connection, which no longer
+// speaks HTTP/1.1, is not reused for the next request.
+SEASTAR_THREAD_TEST_CASE(test_client_does_not_reuse_a_switched_connection) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    future<> server = ss.accept().then([] (accept_result ar) {
+        return seastar::async([sk = std::move(ar.connection)] () mutable {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            read_simple_http_request(in);
+            out.write("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n").get();
+            out.flush().get();
+            // Speaks another protocol until the client closes the connection.
+            while (!in.read().get().empty()) {
+            }
+            out.close().get();
+            in.close().get();
+        });
+    }).then([&ss] {
+        return ss.accept().then([] (accept_result ar) {
+            return seastar::async([sk = std::move(ar.connection)] () mutable {
+                input_stream<char> in = sk.input();
+                output_stream<char> out = sk.output();
+                read_simple_http_request(in);
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").get();
+                out.flush().get();
+                out.close().get();
+                in.close().get();
+            });
+        });
+    });
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 1, http::client::retry_requests::no);
+    // Over the switched connection, the server would never answer, nor would it a client that took the 101 for an
+    // interim response and waited for another.
+    request_deadline deadline(std::chrono::seconds(5));
+    std::optional<http::reply::status_type> first;
+    std::exception_ptr first_error;
+    try {
+        cln.make_request(make_upgrade_request(), [&first] (const http::reply& rep, input_stream<char>&&) {
+            first = rep._status;
+            return make_ready_future<>();
+        }, std::nullopt, deadline.source()).get();
+    } catch (...) {
+        first_error = std::current_exception();
+    }
+    std::exception_ptr second_error;
+    try {
+        cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&& in) {
+            return do_with(std::move(in), [] (input_stream<char>& in) {
+                return util::skip_entire_stream(in);
+            });
+        }, http::reply::status_type::ok, deadline.source()).get();
+    } catch (...) {
+        second_error = std::current_exception();
+        // Ends a server still waiting for the second connection.
+        ss.abort_accept();
+    }
+    deadline.cancel();
+    auto connections = cln.total_new_connections_nr();
+    cln.close().get();
+    if (second_error) {
+        server.handle_exception([] (std::exception_ptr) {}).get();
+    } else {
+        server.get();
+    }
+    BOOST_REQUIRE_MESSAGE(!first_error, fmt::format("the first request failed: {}", first_error));
+    BOOST_REQUIRE(first == http::reply::status_type::switching_protocols);
+    BOOST_REQUIRE_MESSAGE(!second_error, fmt::format("the second request failed: {}", second_error));
+    BOOST_REQUIRE_EQUAL(connections, 2);
+}
+
+// Sends `req` over a connection used directly to a server that answers 101, then another request, and
+// checks that the connection refuses it.
+static void require_refused_after_switching_protocols(http::request req) {
+    auto ss = listen_locally();
+    connected_socket sk;
+    future<> served = ss.accept().then([&sk] (accept_result ar) {
+        sk = std::move(ar.connection);
+        return seastar::async([&sk] {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            read_simple_http_request(in);
+            out.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n").get();
+            out.flush().get();
+            // Speaks another protocol until the client closes the connection.
+            while (!in.read().get().empty()) {
+            }
+            out.close().get();
+            in.close().get();
+        });
+    });
+
+    // The client only counts the connection.
+    auto cln = http::client(ss.local_address());
+    auto con = seastar::make_shared<http::connection>(connect(ss.local_address()).get(), http::internal::client_ref(&cln));
+    auto rep = con->make_request(std::move(req)).get();
+    BOOST_REQUIRE(rep._status == http::reply::status_type::switching_protocols);
+    // Over this connection, the server would never answer, so it stops reading after a while. Its reading
+    // then ends and it closes the connection, which fails a request still waiting.
+    timer<> expiry([&sk] { sk.shutdown_input(); });
+    expiry.arm(std::chrono::seconds(5));
+    std::exception_ptr second_error;
+    try {
+        con->make_request(http::request::make("GET", "test", "/test")).get();
+    } catch (...) {
+        second_error = std::current_exception();
+    }
+    expiry.cancel();
+    con->close().get();
+    con = nullptr;
+    cln.close().get();
+    served.get();
+    BOOST_REQUIRE_MESSAGE(second_error && fmt::format("{}", second_error).find("can't carry another request: it switched protocols") != sstring::npos,
+            fmt::format("the second request: {}", second_error));
+}
+
+// A connection used directly can't carry another request after a 101 either.
+SEASTAR_THREAD_TEST_CASE(test_connection_refuses_a_request_after_switching_protocols) {
+    require_refused_after_switching_protocols(make_upgrade_request());
+    // Also when a server that breaks RFC 9110 section 7.8 sends the 101 instead of 100 Continue, rather than
+    // after it, and to a request that did not ask for it.
+    auto req = http::request::make("POST", "test", "/test");
+    req.set_expects_continue();
+    req.write_body("txt", sstring("body"));
+    require_refused_after_switching_protocols(std::move(req));
 }
 
 SEASTAR_TEST_CASE(test_client_retry_nested) {

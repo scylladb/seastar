@@ -107,6 +107,8 @@ class connection : public enable_shared_from_this<connection> {
     // too and thus the connection will be persistent by default. If the server
     // responds with older version, this flag will be dropped (see recv_reply())
     bool _persistent = true;
+    // The reason the connection can't carry another request, or null. make_request() fails when it is set.
+    const char* _no_more_requests = nullptr;
 
 public:
     /**
@@ -127,7 +129,8 @@ public:
      * early with some error code, this early reply will be returned back.
      *
      * Interim (1xx) responses that were not asked for are skipped. A 101 Switching Protocols is
-     * returned.
+     * returned, and the connection can't carry another request after it: later calls to
+     * make_request() fail.
      *
      * The returned reply only contains the status and headers. To get the reply body the
      * caller should read it via the input_stream provided by the connection.in() method.
