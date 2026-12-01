@@ -20,6 +20,7 @@
  */
 
 
+#include <algorithm>
 #include <cassert>
 #include <concepts>
 #include <memory>
@@ -67,6 +68,23 @@ static future<> wait_input_shutdown_in_default_group(connected_socket& fd, share
     return fd.wait_input_shutdown().finally([me = std::move(me)] {});
 }
 
+// A body given as a string is written in pieces of at most this size, and one that fits in a piece is written
+// at once. A socket usually takes in this much before a response could come back, so stopping a shorter body
+// would save little, and a piece this large makes writing in pieces cost little more than writing at once.
+static constexpr size_t content_piece_size = 128 * 1024;
+
+// Writes a body given as a string in pieces, so that sending a large body can stop once the server has
+// answered. The stream, the body and the flag belong to the connection and the request, which outlive the
+// write, as the connection waits for it.
+static future<> write_in_pieces(output_stream<char>& out, const sstring& content, const bool& stop) {
+    for (size_t written = 0; written < content.size(); written += content_piece_size) {
+        if (stop) {
+            co_await coroutine::return_exception_ptr(internal::make_body_stopped_error());
+        }
+        co_await out.write(content.data() + written, std::min(content.size() - written, content_piece_size));
+    }
+}
+
 connection::connection(connected_socket&& fd, internal::client_ref cr)
         : _fd(std::move(fd))
         , _read_buf(_fd.input())
@@ -79,7 +97,7 @@ connection::connection(connected_socket&& fd, internal::client_ref cr)
 future<> connection::write_body(const request& req) {
     if (req.body_writer) {
         if (req.content_length != 0) {
-            return req.body_writer(internal::make_http_content_length_output_stream(_write_buf, req.content_length, req._bytes_written)).then([&req] {
+            return req.body_writer(internal::make_http_content_length_output_stream(_write_buf, req.content_length, req._bytes_written, &_stop_body)).then([&req] {
                 if (req.content_length == req._bytes_written) {
                     return make_ready_future<>();
                 } else {
@@ -87,11 +105,21 @@ future<> connection::write_body(const request& req) {
                 }
             });
         }
-        return req.body_writer(internal::make_http_chunked_output_stream(_write_buf)).then([this] {
+        return req.body_writer(internal::make_http_chunked_output_stream(_write_buf, &_stop_body)).then([this] {
+            if (_stop_body) {
+                return make_exception_future<>(internal::make_body_stopped_error());
+            }
             return _write_buf.write("0\r\n\r\n");
         });
     } else if (auto& c = internal::deprecated_content(req); !c.empty()) {
-        return _write_buf.write(c);
+        // A body that fits in one piece, as most do, is written without the loop, which allocates.
+        if (c.size() <= content_piece_size) {
+            if (_stop_body) {
+                return make_exception_future<>(internal::make_body_stopped_error());
+            }
+            return _write_buf.write(c);
+        }
+        return write_in_pieces(_write_buf, c, _stop_body);
     } else {
         return make_ready_future<>();
     }

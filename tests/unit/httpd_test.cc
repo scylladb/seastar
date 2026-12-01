@@ -1955,6 +1955,49 @@ SEASTAR_TEST_CASE(test_client_retry_body_ends_early) {
     });
 }
 
+#if SEASTAR_API_LEVEL >= 9
+// Counts what reaches it, as the connection under a body stream.
+class counting_sink final : public data_sink_impl {
+    size_t& _bytes;
+public:
+    explicit counting_sink(size_t& bytes) : _bytes(bytes) {}
+    future<> put(std::span<temporary_buffer<char>> bufs) override {
+        for (auto& b : bufs) {
+            _bytes += b.size();
+        }
+        return make_ready_future<>();
+    }
+    future<> close() override { return make_ready_future<>(); }
+};
+
+// Once its stop flag is set, a body stream passes nothing more on to the connection: the write that would fails.
+SEASTAR_THREAD_TEST_CASE(test_body_stream_stops) {
+    for (bool chunked : {true, false}) {
+        size_t sent = 0;
+        output_stream<char> conn(data_sink(std::make_unique<counting_sink>(sent)), 1024);
+        bool stop = false;
+        size_t bytes_written = 0;
+        auto body = chunked ? http::internal::make_http_chunked_output_stream(conn, &stop)
+                : http::internal::make_http_content_length_output_stream(conn, 1024 * 1024, bytes_written, &stop);
+        // More than the body stream buffers, so that it passes the writes on.
+        auto piece = sstring(64 * 1024, 'x');
+        body.write(piece).get();
+        body.flush().get();
+        conn.flush().get();
+        auto before = sent;
+        BOOST_REQUIRE_GE(before, piece.size());
+        stop = true;
+        BOOST_REQUIRE_THROW(body.write(piece).get(), http::internal::body_stopped_error);
+        conn.flush().get();
+        BOOST_REQUIRE_EQUAL(sent, before);
+        body.close().handle_exception([] (std::exception_ptr) {}).get();
+        conn.close().get();
+        // Nor does closing the stopped stream send anything.
+        BOOST_REQUIRE_EQUAL(sent, before);
+    }
+}
+#endif
+
 SEASTAR_TEST_CASE(test_100_continue) {
     return seastar::async([] {
         loopback_connection_factory lcf(1);

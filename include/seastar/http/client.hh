@@ -109,6 +109,8 @@ class connection : public enable_shared_from_this<connection> {
     bool _persistent = true;
     // The reason the connection can't carry another request, or null. make_request() fails when it is set.
     const char* _no_more_requests = nullptr;
+    // Set to stop sending the request body. Further writes of the body fail.
+    bool _stop_body = false;
 
 public:
     /**
