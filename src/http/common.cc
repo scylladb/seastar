@@ -24,6 +24,7 @@
 #include <utility>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 
 #include <seastar/http/common.hh>
 #include <seastar/core/iostream-impl.hh>
@@ -103,18 +104,30 @@ static constexpr size_t default_body_sink_buffer_size = 32000;
 // because the socket in question may continue being in use for keep-alive
 // connections, and closing it would just break the keep-alive-ness
 
+body_stopped_error::body_stopped_error()
+        : std::runtime_error("stopped sending the body: the server answered, the connection failed or the request was aborted before all of it was sent") {
+}
+
+std::exception_ptr make_body_stopped_error() {
+    return std::make_exception_ptr(body_stopped_error());
+}
+
 class http_chunked_data_sink_impl : public data_sink_impl {
     output_stream<char>& _out;
+    const bool* _stop;
 
     future<> write_size(size_t s) {
         auto req = format("{:x}\r\n", s);
         return _out.write(req);
     }
 public:
-    http_chunked_data_sink_impl(output_stream<char>& out) : _out(out) {
+    http_chunked_data_sink_impl(output_stream<char>& out, const bool* stop) : _out(out), _stop(stop) {
     }
 #if SEASTAR_API_LEVEL >= 9
     future<> put(std::span<temporary_buffer<char>> data) override {
+        if (_stop && *_stop) {
+            return make_exception_future<>(make_body_stopped_error());
+        }
         size_t size = std::accumulate(data.begin(), data.end(), size_t(0),
                 [] (size_t s, const auto& b) { return s + b.size(); });
         if (size == 0) {
@@ -148,6 +161,9 @@ public:
 #endif
 private:
     future<> do_put(temporary_buffer<char> buf) {
+        if (_stop && *_stop) {
+            return make_exception_future<>(make_body_stopped_error());
+        }
         if (buf.size() == 0) {
             // size 0 buffer should be ignored, some server
             // may consider it an end of message
@@ -167,33 +183,38 @@ private:
 
 class http_chunked_data_sink : public data_sink {
 public:
-    http_chunked_data_sink(output_stream<char>& out)
+    http_chunked_data_sink(output_stream<char>& out, const bool* stop)
         : data_sink(std::make_unique<http_chunked_data_sink_impl>(
-                out)) {}
+                out, stop)) {}
 };
 
-output_stream<char> make_http_chunked_output_stream(output_stream<char>& out) {
+output_stream<char> make_http_chunked_output_stream(output_stream<char>& out, const bool* stop) {
     output_stream_options opts;
     opts.trim_to_size = true;
-    return output_stream<char>(http_chunked_data_sink(out), default_body_sink_buffer_size, opts);
+    return output_stream<char>(http_chunked_data_sink(out, stop), default_body_sink_buffer_size, opts);
 }
 
 class http_content_length_data_sink_impl : public data_sink_impl {
     output_stream<char>& _out;
     const size_t _limit;
     size_t& _bytes_written;
+    const bool* _stop;
 
 public:
-    http_content_length_data_sink_impl(output_stream<char>& out, size_t total_len, size_t& bytes_written)
+    http_content_length_data_sink_impl(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop)
             : _out(out)
             , _limit(total_len)
             , _bytes_written(bytes_written)
+            , _stop(stop)
     {
         // at the very beginning, 0 bytes were written
         _bytes_written = 0;
     }
 #if SEASTAR_API_LEVEL >= 9
     future<> put(std::span<temporary_buffer<char>> data) override {
+        if (_stop && *_stop) {
+            return make_exception_future<>(make_body_stopped_error());
+        }
         size_t size = std::accumulate(data.begin(), data.end(), size_t(0), [] (size_t s, const auto& b) { return s + b.size(); });
         if (size == 0) {
             return make_ready_future<>();
@@ -207,6 +228,9 @@ public:
     }
 #else
     virtual future<> put(net::packet data) override {
+        if (_stop && *_stop) {
+            return make_exception_future<>(make_body_stopped_error());
+        }
         auto size = data.len();
         if (size == 0) {
             return make_ready_future<>();
@@ -220,6 +244,9 @@ public:
     }
     using data_sink_impl::put;
     virtual future<> put(temporary_buffer<char> buf) override {
+        if (_stop && *_stop) {
+            return make_exception_future<>(make_body_stopped_error());
+        }
         auto size = buf.size();
         if (size == 0) {
             return make_ready_future<>();
@@ -241,16 +268,16 @@ public:
 
 class http_content_length_data_sink : public data_sink {
 public:
-    http_content_length_data_sink(output_stream<char>& out, size_t total_len, size_t& bytes_written)
-        : data_sink(std::make_unique<http_content_length_data_sink_impl>(out, total_len, bytes_written))
+    http_content_length_data_sink(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop)
+        : data_sink(std::make_unique<http_content_length_data_sink_impl>(out, total_len, bytes_written, stop))
     {
     }
 };
 
-output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written) {
+output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop) {
     output_stream_options opts;
     opts.trim_to_size = true;
-    return output_stream<char>(http_content_length_data_sink(out, total_len, bytes_written), default_body_sink_buffer_size, opts);
+    return output_stream<char>(http_content_length_data_sink(out, total_len, bytes_written, stop), default_body_sink_buffer_size, opts);
 }
 
 }
