@@ -241,6 +241,11 @@ future<connection::reply_ptr> connection::recv_reply(skip what, bool in_skip_loo
                 // many doesn't nest the reads. The usual response, not skipped, costs no coroutine.
                 return in_skip_loop ? make_ready_future<reply_ptr>(nullptr) : recv_past_skipped(what);
             }
+            // The connection no longer speaks HTTP/1.1 after a 101 Switching Protocols.
+            if (resp->_status == reply::status_type::switching_protocols) {
+                _persistent = false;
+                _no_more_requests = "it switched protocols";
+            }
             return make_ready_future<reply_ptr>(std::move(resp));
         });
     });
@@ -260,6 +265,9 @@ future<connection::reply_ptr> connection::recv_final_reply() {
 }
 
 future<connection::reply_ptr> connection::do_make_request(const request& req) {
+    if (_no_more_requests) {
+        return make_exception_future<reply_ptr>(std::runtime_error(format("the connection can't carry another request: {}", _no_more_requests)));
+    }
     return send_request_head(req).then([this, &req] {
         return maybe_wait_for_continue(req).then([this, &req] (reply_ptr cont) {
             if (cont) {
