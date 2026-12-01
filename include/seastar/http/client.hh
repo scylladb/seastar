@@ -126,6 +126,9 @@ public:
      * If the request was configured with the set_expects_continue() and the server replied
      * early with some error code, this early reply will be returned back.
      *
+     * Interim (1xx) responses that were not asked for are skipped. A 101 Switching Protocols is
+     * returned.
+     *
      * The returned reply only contains the status and headers. To get the reply body the
      * caller should read it via the input_stream provided by the connection.in() method.
      *
@@ -153,11 +156,16 @@ public:
     future<> close() noexcept;
 
 private:
+    // Which responses recv_reply() reads past.
+    enum class skip { interim, interim_but_continue };
+
     future<reply_ptr> do_make_request(const request& rq);
     future<> send_request_head(const request& rq);
     future<reply_ptr> maybe_wait_for_continue(const request& req);
     future<> write_body(const request& rq);
-    future<reply_ptr> recv_reply();
+    future<reply_ptr> recv_reply(skip what, bool in_skip_loop = false);
+    future<reply_ptr> recv_past_skipped(skip what);
+    future<reply_ptr> recv_final_reply();
 
     void shutdown() noexcept;
 };

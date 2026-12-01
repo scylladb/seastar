@@ -1296,6 +1296,159 @@ SEASTAR_TEST_CASE(test_client_bodyless_reply_with_content_length) {
     });
 }
 
+// An abort source that aborts by itself after a while, so that a request the test expects to end, but which
+// would wait forever, fails the test rather than hanging it.
+class request_deadline {
+    abort_source _as;
+    timer<> _expiry;
+public:
+    explicit request_deadline(std::chrono::seconds timeout) : _expiry([this] { _as.request_abort(); }) {
+        _expiry.arm(timeout);
+    }
+    // The timer refers to this object, which therefore stays where it is.
+    request_deadline(const request_deadline&) = delete;
+    request_deadline& operator=(const request_deadline&) = delete;
+    abort_source* source() noexcept { return &_as; }
+    void cancel() noexcept { _expiry.cancel(); }
+};
+
+// Serves one request with `response`, written as is after the request head, and returns the status and the
+// body the client got.
+static std::pair<http::reply::status_type, sstring> reply_to_request_head(http::request req, sstring response) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    future<> server = ss.accept().then([response = std::move(response)] (accept_result ar) mutable {
+        return seastar::async([response = std::move(response), sk = std::move(ar.connection)] () mutable {
+            input_stream<char> in = sk.input();
+            read_simple_http_request(in);
+            output_stream<char> out = sk.output();
+            out.write(response).get();
+            out.flush().get();
+            out.close().get();
+            in.close().get();
+        });
+    });
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 1, http::client::retry_requests::no);
+    std::pair<http::reply::status_type, sstring> result;
+    cln.make_request(std::move(req), [&result] (const http::reply& rep, input_stream<char>&& in) {
+        result.first = rep._status;
+        return do_with(std::move(in), [&result] (input_stream<char>& in) {
+            return util::read_entire_stream_contiguous(in).then([&result] (sstring body) {
+                result.second = std::move(body);
+            });
+        });
+    }).get();
+    cln.close().get();
+    server.get();
+    return result;
+}
+
+// RFC 9110 section 15.2: a 1xx response the client did not ask for is skipped, and the final one returned.
+SEASTAR_THREAD_TEST_CASE(test_client_skips_an_informational_reply) {
+    auto [status, body] = reply_to_request_head(http::request::make("GET", "test", "/test"),
+            "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    BOOST_REQUIRE_EQUAL(status, http::reply::status_type::ok);
+    BOOST_REQUIRE_EQUAL(body, "ok");
+}
+
+// The same while waiting for 100 Continue: a server may send other 1xx responses before its answer.
+SEASTAR_THREAD_TEST_CASE(test_client_skips_an_informational_reply_before_continue) {
+    auto req = http::request::make("POST", "test", "/test");
+    bool body_sent = false;
+    req.write_body("txt", [&body_sent] (output_stream<char>& out) {
+        body_sent = true;
+        return out.write("body");
+    });
+    req.set_expects_continue();
+    auto [status, body] = reply_to_request_head(std::move(req),
+            "HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\n"
+            "HTTP/1.1 417 Expectation Failed\r\nContent-Length: 2\r\n\r\nno");
+    BOOST_REQUIRE_EQUAL(status, http::reply::status_type::expectation_failed);
+    BOOST_REQUIRE_EQUAL(body, "no");
+    BOOST_REQUIRE(!body_sent);
+}
+
+// Sends two requests that wait for 100 Continue, each answered with `interim` before the 100 Continue, and
+// returns the number of connections the client made.
+static unsigned connections_for_requests_after(sstring interim) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    constexpr int requests = 2;
+    future<> server = seastar::async([&ss, interim = std::move(interim)] {
+        // Answers requests until the client closes the connection, over as many connections as it makes.
+        for (int answered = 0; answered < requests;) {
+            auto ar = ss.accept().get();
+            input_stream<char> in = ar.connection.input();
+            output_stream<char> out = ar.connection.output();
+            for (;;) {
+                sstring head;
+                while (!head.ends_with("\r\n\r\n")) {
+                    auto buf = in.read().get();
+                    if (buf.empty()) {
+                        break;
+                    }
+                    head += sstring(buf.get(), buf.size());
+                }
+                if (!head.ends_with("\r\n\r\n")) {
+                    break;
+                }
+                out.write(interim + "HTTP/1.1 100 Continue\r\n\r\n").get();
+                out.flush().get();
+                size_t body = 0;
+                while (body < 4) {
+                    auto buf = in.read().get();
+                    BOOST_REQUIRE(!buf.empty());
+                    body += buf.size();
+                }
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").get();
+                out.flush().get();
+                answered++;
+            }
+            out.close().get();
+            in.close().get();
+        }
+    });
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 1, http::client::retry_requests::no);
+    // A request over a connection the server doesn't serve would never be answered.
+    request_deadline deadline(std::chrono::seconds(5));
+    std::exception_ptr error;
+    try {
+        for (int i = 0; i < requests; i++) {
+            auto req = http::request::make("POST", "test", "/test");
+            req.set_expects_continue();
+            req.write_body("txt", sstring("body"));
+            cln.make_request(std::move(req), [] (const http::reply&, input_stream<char>&& in) {
+                return do_with(std::move(in), [] (input_stream<char>& in) {
+                    return util::skip_entire_stream(in);
+                });
+            }, http::reply::status_type::ok, deadline.source()).get();
+        }
+    } catch (...) {
+        error = std::current_exception();
+    }
+    deadline.cancel();
+    auto connections = cln.total_new_connections_nr();
+    cln.close().get();
+    if (error) {
+        ss.abort_accept();
+    }
+    server.handle_exception([] (std::exception_ptr) {}).get();
+    BOOST_REQUIRE_MESSAGE(!error, fmt::format("a request failed: {}", error));
+    return connections;
+}
+
+// A skipped interim response doesn't stop the connection from being reused, also while waiting for 100 Continue.
+SEASTAR_THREAD_TEST_CASE(test_client_reuses_a_connection_after_a_skipped_reply_before_continue) {
+    BOOST_REQUIRE_EQUAL(connections_for_requests_after("HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\n"), 1);
+}
+
+// Unless it closes the connection (RFC 9112 section 9.6).
+SEASTAR_THREAD_TEST_CASE(test_client_doesnt_reuse_a_connection_closed_by_a_skipped_reply) {
+    BOOST_REQUIRE_EQUAL(connections_for_requests_after("HTTP/1.1 103 Early Hints\r\nConnection: close\r\n\r\n"), 2);
+}
+
 SEASTAR_TEST_CASE(test_client_retry_nested) {
     return seastar::async([] {
         loopback_connection_factory lcf(1);

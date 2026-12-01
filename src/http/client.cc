@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/http/client.hh>
@@ -96,19 +97,24 @@ future<> connection::write_body(const request& req) {
     }
 }
 
+// Whether a response is an interim one, after which the final response follows on the connection. A 101
+// Switching Protocols isn't: the connection is no longer HTTP/1.1 after it.
+static bool is_interim(const reply& rep) {
+    return reply::classify_status(rep._status) == reply::status_class::informational
+            && rep._status != reply::status_type::switching_protocols;
+}
+
 future<connection::reply_ptr> connection::maybe_wait_for_continue(const request& req) {
     if (req.get_header("Expect") == "") {
         return make_ready_future<reply_ptr>(nullptr);
     }
-
     return _write_buf.flush().then([this] {
-        return recv_reply().then([] (reply_ptr rep) {
-            if (rep->_status == reply::status_type::continue_) {
-                return make_ready_future<reply_ptr>(nullptr);
-            } else {
-                return make_ready_future<reply_ptr>(std::move(rep));
-            }
-        });
+        return recv_reply(skip::interim_but_continue);
+    }).then([] (reply_ptr rep) {
+        if (rep->_status == reply::status_type::continue_) {
+            return reply_ptr();
+        }
+        return rep;
     });
 }
 
@@ -129,11 +135,11 @@ future<> connection::send_request_head(const request& req) {
     });
 }
 
-future<connection::reply_ptr> connection::recv_reply() {
+future<connection::reply_ptr> connection::recv_reply(skip what, bool in_skip_loop) {
     http_response_parser parser;
-    return do_with(std::move(parser), [this] (auto& parser) {
+    return do_with(std::move(parser), [this, what, in_skip_loop] (auto& parser) {
         parser.init();
-        return _read_buf.consume(parser).then([this, &parser] {
+        return _read_buf.consume(parser).then([this, &parser, what, in_skip_loop] {
             if (parser.eof()) {
                 http_log.trace("Parsing response EOFed");
                 throw std::system_error(ECONNABORTED, std::system_category());
@@ -144,14 +150,36 @@ future<connection::reply_ptr> connection::recv_reply() {
             }
 
             auto resp = parser.get_parsed_response();
-            sstring length_header = resp->get_header("Content-Length");
-            resp->content_length = strtol(length_header.c_str(), nullptr, 10);
+            // Also a response that is skipped below may close the connection (RFC 9112 section 9.6).
             if ((resp->_version != "1.1") || seastar::internal::case_insensitive_cmp()(resp->get_header("Connection"), "close")) {
                 _persistent = false;
             }
+            // RFC 9110 section 15.2: a client must be able to parse a 1xx response it did not expect, and ignore it.
+            bool skipped = is_interim(*resp) && (what == skip::interim
+                    || (what == skip::interim_but_continue && resp->_status != reply::status_type::continue_));
+            if (skipped) {
+                // Only a skipped response leads into a loop, which reads the ones after it, so that a server sending
+                // many doesn't nest the reads. The usual response, not skipped, costs no coroutine.
+                return in_skip_loop ? make_ready_future<reply_ptr>(nullptr) : recv_past_skipped(what);
+            }
+            sstring length_header = resp->get_header("Content-Length");
+            resp->content_length = strtol(length_header.c_str(), nullptr, 10);
             return make_ready_future<reply_ptr>(std::move(resp));
         });
     });
+}
+
+future<connection::reply_ptr> connection::recv_past_skipped(skip what) {
+    for (;;) {
+        auto rep = co_await recv_reply(what, true);
+        if (rep) {
+            co_return rep;
+        }
+    }
+}
+
+future<connection::reply_ptr> connection::recv_final_reply() {
+    return recv_reply(skip::interim);
 }
 
 future<connection::reply_ptr> connection::do_make_request(const request& req) {
@@ -163,7 +191,7 @@ future<connection::reply_ptr> connection::do_make_request(const request& req) {
 
             return write_body(req).then([this] {
                 return _write_buf.flush().then([this] {
-                    return recv_reply();
+                    return recv_final_reply();
                 });
             });
         });
