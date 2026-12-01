@@ -304,7 +304,8 @@ future<connection::reply_ptr> connection::do_make_request(const request& req) {
         return make_exception_future<reply_ptr>(std::runtime_error(format("the connection can't carry another request: {}", _no_more_requests)));
     }
     // An earlier request may have left the body flags set even though its body was sent whole: an error response
-    // that came after its body writer had finished, but before the final flush.
+    // that came after its body writer had finished, but before the final flush. They are cleared before the head
+    // is sent, so that an abort from then on, also while the head is being sent, stops the body.
     _stop_body = false;
     _connection_broken = false;
     return send_request_head(req).then([this, &req] {
@@ -368,7 +369,13 @@ input_stream<char> connection::in(reply& rep) {
 
 void connection::shutdown() noexcept {
     _persistent = false;
+    // Stops the body even when a response has already arrived and no failing read would stop it.
+    _stop_body = true;
     _fd.shutdown_input();
+    // On plain TCP, also ends a write of the body that waits for a server which neither reads nor closes. Over
+    // TLS, shutting the input down has already closed the session, which ends such a write once its bye timeout
+    // has passed. After an abort, the response isn't read any more, so nothing is left to keep the output for.
+    _fd.shutdown_output();
 }
 
 future<> connection::close() noexcept {
@@ -548,6 +555,10 @@ future<> client::maybe_retry_request(std::exception_ptr ex,
                                        return do_make_request(con, req, handle, as, expected);
                                    },
                                    as).handle_exception([this, retry_count, method, &req, &handle, &strategy, as, expected](std::exception_ptr ex) {
+            // As for the first attempt: an aborted request fails with the abort, whatever error the abort caused.
+            if (as && as->abort_requested()) {
+                return make_exception_future<>(as->abort_requested_exception_ptr());
+            }
             return maybe_retry_request(std::move(ex), retry_count + 1, method, req, handle, strategy, expected, as);
         });
     });
@@ -607,7 +618,11 @@ static input_stream<char> make_body_stream(connection& con, const request& req, 
 
 future<> client::do_make_request(connection& con, const request& req, reply_handler& handle, abort_source* as, std::optional<reply::status_type> expected) {
     auto sub = as ? as->subscribe([&con] () noexcept { con.shutdown(); }) : std::nullopt;
-    return con.do_make_request(req).then([this, &con, &req, &handle, expected] (connection::reply_ptr reply) mutable {
+    return con.do_make_request(req).then([this, &con, &req, &handle, expected, as] (connection::reply_ptr reply) mutable {
+        // An abort that came while the body was being sent wins over a response read meanwhile.
+        if (as && as->abort_requested()) {
+            return make_exception_future<>(as->abort_requested_exception_ptr());
+        }
         auto& rep = *reply;
         if (expected.has_value() && rep._status != expected.value()) {
             if (!http_log.is_enabled(log_level::debug)) {

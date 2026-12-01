@@ -2347,6 +2347,144 @@ SEASTAR_THREAD_TEST_CASE(test_client_failed_read_stops_the_body) {
     BOOST_REQUIRE_LT(result.body_received, early_reply_body_size / 2);
 }
 
+// An abort ends a write of the body that waits for a server which answered and then neither reads nor closes.
+// Shutting down the input alone ends it on the io_uring backend, but not on linux-aio or epoll.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_ends_a_blocked_body_write) {
+    auto ss = listen_locally();
+    promise<> release;
+    future<> served = ss.accept().then([&release] (accept_result ar) {
+        return seastar::async([&release, sk = std::move(ar.connection)] () mutable {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            // Reads the head only, with whatever part of the body comes along.
+            read_request_head(in);
+            // Lets the client fill the socket buffers, so that its write waits.
+            seastar::sleep(std::chrono::milliseconds(200)).get();
+            out.write(payload_too_large).get();
+            out.flush().get();
+            // Neither reads nor closes, until the test is over.
+            release.get_future().get();
+            while (!in.read().get().empty()) {
+            }
+            out.close().get();
+            in.close().get();
+        });
+    });
+
+    auto cln = http::client(ss.local_address());
+    abort_source as;
+    timer<> aborter([&as] { as.request_abort(); });
+    aborter.arm(std::chrono::milliseconds(500));
+    // Ends a write the abort doesn't end, so that the test fails rather than hangs.
+    timer<> releaser([&release] { release.set_value(); });
+    releaser.arm(std::chrono::seconds(10));
+    auto req = http::request::make("POST", "test", "/test");
+    req.write_body("txt", [] (output_stream<char>& out) -> future<> {
+        auto piece = sstring(64 * 1024, 'x');
+        for (size_t written = 0; written < early_reply_body_size; written += piece.size()) {
+            co_await out.write(piece);
+        }
+    });
+    std::exception_ptr error;
+    auto start = lowres_clock::now();
+    try {
+        cln.make_request(std::move(req), [] (const http::reply&, input_stream<char>&&) {
+            return make_ready_future<>();
+        }, std::nullopt, &as).get();
+    } catch (...) {
+        error = std::current_exception();
+    }
+    // Closing the client waits for the connection, so for its write too.
+    cln.close().get();
+    auto took = lowres_clock::now() - start;
+    if (releaser.cancel()) {
+        release.set_value();
+    }
+    served.get();
+    BOOST_REQUIRE_MESSAGE(error, "the request succeeded");
+    BOOST_REQUIRE_THROW(std::rethrow_exception(error), abort_requested_exception);
+    BOOST_REQUIRE_LT(took, std::chrono::seconds(5));
+}
+
+// An abort while a retry of the request is sending its body fails the request with the abort, as on the
+// first attempt.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_during_a_retry) {
+    auto ss = listen_locally();
+    promise<> answered;
+    future<> served = ss.accept().then([] (accept_result ar) {
+        // Closes the first connection with the body unread, which resets it, so that the request is retried.
+        return seastar::async([sk = std::move(ar.connection)] () mutable {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            read_request_head(in);
+            out.close().get();
+            in.close().get();
+        });
+    }).then([&ss, &answered] {
+        return ss.accept().then([&answered] (accept_result ar) {
+            return seastar::async([&answered, sk = std::move(ar.connection)] () mutable {
+                // Also when the server fails, so that the client does not wait for it forever.
+                auto set = defer([&answered] () noexcept { answered.set_value(); });
+                input_stream<char> in = sk.input();
+                output_stream<char> out = sk.output();
+                read_request_head(in);
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").get();
+                out.flush().get();
+                set.cancel();
+                answered.set_value();
+                while (!in.read().get().empty()) {
+                }
+                out.close().get();
+                in.close().get();
+            });
+        });
+    });
+
+    // Connects to the server over real sockets, as the reset that makes the client retry needs them.
+    class tcp_factory : public http::connection_factory {
+        socket_address _addr;
+    public:
+        explicit tcp_factory(socket_address addr) : _addr(addr) {}
+        future<connected_socket> make(abort_source*) override {
+            return connect(_addr);
+        }
+    };
+    auto cln = http::client(std::make_unique<tcp_factory>(ss.local_address()), 1, http::client::retry_requests::yes);
+    abort_source as;
+    unsigned attempts = 0;
+    auto req = http::request::make("POST", "test", "/test");
+    req.write_body("txt", [&] (output_stream<char>& out) -> future<> {
+        auto attempt = ++attempts;
+        auto piece = sstring(64 * 1024, 'x');
+        co_await out.write(piece);
+        co_await out.flush();
+        if (attempt == 2) {
+            co_await answered.get_future();
+            // Gives the client the time to read the response first.
+            co_await seastar::sleep(std::chrono::milliseconds(100));
+            as.request_abort();
+        }
+        for (size_t written = piece.size(); written < early_reply_body_size; written += piece.size()) {
+            co_await out.write(piece);
+        }
+    });
+    std::exception_ptr error;
+    try {
+        cln.make_request(std::move(req), [] (const http::reply&, input_stream<char>&&) {
+            return make_ready_future<>();
+        }, std::nullopt, &as).get();
+    } catch (...) {
+        error = std::current_exception();
+        // Ends a server still waiting for a connection.
+        ss.abort_accept();
+    }
+    cln.close().get();
+    served.handle_exception([] (std::exception_ptr) {}).get();
+    BOOST_REQUIRE_MESSAGE(attempts == 2, fmt::format("{} attempts, the error: {}", attempts, error));
+    BOOST_REQUIRE_MESSAGE(error, "the request succeeded");
+    BOOST_REQUIRE_THROW(std::rethrow_exception(error), abort_requested_exception);
+}
+
 // A server may answer with a success while it still reads the body. The body is then sent whole.
 SEASTAR_THREAD_TEST_CASE(test_client_early_success_reply_keeps_the_body) {
     for (auto body : {early_reply_body::chunked, early_reply_body::with_length}) {
@@ -2744,6 +2882,36 @@ SEASTAR_THREAD_TEST_CASE(test_client_retries_a_body_over_a_connection_the_server
 // An abort stops sending the body too, not only waiting for the response.
 SEASTAR_THREAD_TEST_CASE(test_client_abort_stops_the_body) {
     auto result = send_body_to_early_reply_server({.response = "", .keep_reading = true},
+            early_reply_body::chunked, after_answer::abort);
+    BOOST_REQUIRE(!result.status);
+    BOOST_REQUIRE(result.error);
+    BOOST_REQUIRE_EXCEPTION(std::rethrow_exception(result.error), abort_requested_exception, [] (const auto&) { return true; });
+    BOOST_REQUIRE_LT(result.body_received, early_reply_body_size / 2);
+}
+
+// The same over TLS, where shutting the connection down either way closes the session, which also stops the
+// body.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_stops_the_body_over_tls) {
+    auto result = send_body_to_early_reply_server({.response = "", .keep_reading = true, .tls = true},
+            early_reply_body::chunked, after_answer::abort);
+    BOOST_REQUIRE(!result.status);
+    BOOST_REQUIRE(result.error);
+    BOOST_REQUIRE_EXCEPTION(std::rethrow_exception(result.error), abort_requested_exception, [] (const auto&) { return true; });
+    BOOST_REQUIRE_LT(result.body_received, early_reply_body_size / 2);
+}
+
+// An error response that arrived before an abort is not returned after it either.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_after_early_reply) {
+    auto result = send_body_to_early_reply_server({.response = payload_too_large, .keep_reading = true},
+            early_reply_body::chunked, after_answer::abort);
+    BOOST_REQUIRE(!result.status);
+    BOOST_REQUIRE(result.error);
+    BOOST_REQUIRE_EXCEPTION(std::rethrow_exception(result.error), abort_requested_exception, [] (const auto&) { return true; });
+}
+
+// The same after a response that leaves the body to be sent whole: the response is not returned after an abort.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_after_early_success_reply_stops_the_body) {
+    auto result = send_body_to_early_reply_server({.response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", .keep_reading = true},
             early_reply_body::chunked, after_answer::abort);
     BOOST_REQUIRE(!result.status);
     BOOST_REQUIRE(result.error);

@@ -109,8 +109,8 @@ class connection : public enable_shared_from_this<connection> {
     bool _persistent = true;
     // The reason the connection can't carry another request, or null. make_request() fails when it is set.
     const char* _no_more_requests = nullptr;
-    // Set to stop sending the request body: after an early error response or a failed read. Further writes of
-    // the body fail.
+    // Set to stop sending the request body: after an early error response, a failed read or an abort. Further
+    // writes of the body fail.
     bool _stop_body = false;
     // Set when a write of the request body failed because the server reset or closed the connection.
     bool _connection_broken = false;
@@ -153,6 +153,11 @@ public:
      * returned, also after any other response, since the server may not have received the whole
      * body. Over TLS, a session fails every read after a failed write, so only the part of the
      * response body read by then can be read.
+     *
+     * An abort of a request made through client::make_request() with an abort source shuts the
+     * connection down both ways, which also ends a write of the body that waits for a server which
+     * neither reads nor closes: at once on plain TCP, and over TLS once the session's bye timeout
+     * has passed.
      *
      * Interim (1xx) responses that were not asked for are skipped. A 101 Switching Protocols is
      * returned, and the connection can't carry another request after it: later calls to
