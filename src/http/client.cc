@@ -102,13 +102,20 @@ future<> connection::write_body(const request& req) {
     }
 }
 
+// Whether a response is an interim one, after which the final response follows on the connection. A 101
+// Switching Protocols isn't: the connection is no longer HTTP/1.1 after it.
+static bool is_interim(const reply& rep) {
+    return reply::classify_status(rep._status) == reply::status_class::informational
+            && rep._status != reply::status_type::switching_protocols;
+}
+
 future<connection::reply_ptr> connection::maybe_wait_for_continue(const request& req) {
     if (req.get_header("Expect") == "") {
         return make_ready_future<reply_ptr>(nullptr);
     }
 
     return _write_buf.flush().then([this] {
-        return recv_reply().then([this] (reply_ptr rep) {
+        return recv_reply_skipping(skip::interim_but_continue).then([this] (reply_ptr rep) {
             if (rep->_status == reply::status_type::continue_) {
                 return make_ready_future<reply_ptr>(nullptr);
             } else {
@@ -223,10 +230,30 @@ future<connection::reply_ptr> connection::recv_reply() {
                     throw httpd::response_parsing_exception(format("Invalid Content-Length in http server response: {}", it->second));
                 }
             }
+            // Also an interim response, which recv_reply_skipping() then skips, may close the connection
+            // (RFC 9112 section 9.6).
             if ((resp->_version != "1.1") || seastar::internal::case_insensitive_cmp()(resp->get_header("Connection"), "close")) {
                 _persistent = false;
             }
             return make_ready_future<reply_ptr>(std::move(resp));
+        });
+    });
+}
+
+future<connection::reply_ptr> connection::recv_reply_skipping(skip what) {
+    // RFC 9110 section 15.2: a client must be able to parse a 1xx response it did not expect, and ignore it.
+    auto skipped = [what] (const reply& rep) {
+        return is_interim(rep) && (what == skip::interim || rep._status != reply::status_type::continue_);
+    };
+    return recv_reply().then([this, skipped] (reply_ptr rep) {
+        if (!skipped(*rep)) {
+            return make_ready_future<reply_ptr>(std::move(rep));
+        }
+        // Only a skipped response leads into the loop, so the usual one doesn't pay for it.
+        return repeat_until_value([this, skipped] {
+            return recv_reply().then([skipped] (reply_ptr rep) {
+                return skipped(*rep) ? std::optional<reply_ptr>() : std::optional<reply_ptr>(std::move(rep));
+            });
         });
     });
 }
@@ -240,7 +267,7 @@ future<connection::reply_ptr> connection::do_make_request(const request& req) {
 
             return write_body(req).then([this] {
                 return _write_buf.flush().then([this] {
-                    return recv_reply();
+                    return recv_reply_skipping(skip::interim);
                 });
             });
         });

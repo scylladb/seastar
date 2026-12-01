@@ -2017,9 +2017,9 @@ SEASTAR_THREAD_TEST_CASE(test_client_retries_transport_error_on_new_connection) 
     BOOST_REQUIRE_EQUAL(accepted, 2);
 }
 
-// The client takes an interim 1xx reply for the reply, so the final reply behind it must
-// not be left on a pooled connection for the next request to read.
-SEASTAR_THREAD_TEST_CASE(test_client_drops_connection_after_interim_reply) {
+// The client skips an interim 1xx reply and returns the final reply behind it, so nothing is
+// left on the connection for the next request to read, and the connection is reused.
+SEASTAR_THREAD_TEST_CASE(test_client_reuses_connection_after_interim_reply) {
     loopback_connection_factory lcf(1);
     auto ss = lcf.get_server_socket();
     auto server = serve_replies(ss, {
@@ -2032,14 +2032,121 @@ SEASTAR_THREAD_TEST_CASE(test_client_drops_connection_after_interim_reply) {
         ss.abort_accept();
         server.get();
     });
-    BOOST_REQUIRE_THROW(cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&&) {
+    cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&&) {
         return make_ready_future<>();
-    }, http::reply::status_type::ok).get(), httpd::unexpected_status_error);
+    }, http::reply::status_type::ok).get();
     cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply& rep, input_stream<char>&&) {
         BOOST_REQUIRE_EQUAL(rep._status, http::reply::status_type::ok);
         return make_ready_future<>();
     }).get();
-    BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 2);
+    BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 1);
+}
+
+// Serves one request with `response`, written as is after the request head, and returns the status and the
+// body the client got.
+static std::pair<http::reply::status_type, sstring> reply_to_request_head(http::request req, sstring response) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    auto server = serve_replies(ss, {std::move(response)});
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 1, http::client::retry_requests::no);
+    auto stop = defer([&] () noexcept {
+        cln.close().get();
+        ss.abort_accept();
+        server.get();
+    });
+    std::pair<http::reply::status_type, sstring> result;
+    cln.make_request(std::move(req), [&result] (const http::reply& rep, input_stream<char>&& in) {
+        result.first = rep._status;
+        return do_with(std::move(in), [&result] (input_stream<char>& in) {
+            return util::read_entire_stream_contiguous(in).then([&result] (sstring body) {
+                result.second = std::move(body);
+            });
+        });
+    }).get();
+    return result;
+}
+
+// RFC 9110 section 15.2: a 1xx response the client did not ask for is skipped, and the final one returned.
+SEASTAR_THREAD_TEST_CASE(test_client_skips_an_informational_reply) {
+    auto [status, body] = reply_to_request_head(http::request::make("GET", "test", "/test"),
+            "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    BOOST_REQUIRE_EQUAL(status, http::reply::status_type::ok);
+    BOOST_REQUIRE_EQUAL(body, "ok");
+}
+
+// A 1xx response is skipped also while the client waits for 100 Continue, and the final response that comes
+// instead of 100 Continue is returned.
+SEASTAR_THREAD_TEST_CASE(test_client_skips_an_informational_reply_before_continue) {
+    auto req = http::request::make("POST", "test", "/test");
+    bool body_sent = false;
+    req.write_body("txt", [&body_sent] (output_stream<char>& out) {
+        body_sent = true;
+        return out.write("body");
+    });
+    req.set_expects_continue();
+    auto [status, body] = reply_to_request_head(std::move(req),
+            "HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\n"
+            "HTTP/1.1 417 Expectation Failed\r\nContent-Length: 2\r\n\r\nno");
+    BOOST_REQUIRE_EQUAL(status, http::reply::status_type::expectation_failed);
+    BOOST_REQUIRE_EQUAL(body, "no");
+    BOOST_REQUIRE(!body_sent);
+}
+
+// What the client got for requests sent by send_two_requests_expecting_continue().
+struct expect_continue_result {
+    std::vector<http::reply::status_type> statuses;
+    unsigned connections;
+};
+
+// Sends two requests that wait for 100 Continue. The server answers each request head with `before_body`, which
+// ends with the 100 Continue, and the body with 200 OK.
+static expect_continue_result send_two_requests_expecting_continue(sstring before_body) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    auto server = serve_replies(ss, {before_body, make_reply("200 OK", 0), before_body, make_reply("200 OK", 0)});
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 1, http::client::retry_requests::no);
+    auto stop = defer([&] () noexcept {
+        cln.close().get();
+        ss.abort_accept();
+        server.get();
+    });
+    // A request over a connection the server doesn't serve would never be answered.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(5));
+    expect_continue_result result;
+    for (int i = 0; i < 2; i++) {
+        auto req = http::request::make("POST", "test", "/test");
+        req.set_expects_continue();
+        // Ends like a request head, so that serve_replies() answers it.
+        req.write_body("txt", sstring("body\r\n\r\n"));
+        cln.make_request(std::move(req), [&result] (const http::reply& rep, input_stream<char>&& in) {
+            result.statuses.push_back(rep._status);
+            return do_with(std::move(in), [] (input_stream<char>& in) {
+                return util::skip_entire_stream(in);
+            });
+        }, std::nullopt, &deadline.abort_source()).get();
+    }
+    result.connections = cln.total_new_connections_nr();
+    return result;
+}
+
+// A skipped interim response doesn't stop the connection from being reused, also while waiting for 100 Continue.
+SEASTAR_THREAD_TEST_CASE(test_client_reuses_a_connection_after_a_skipped_reply_before_continue) {
+    auto result = send_two_requests_expecting_continue(
+            "HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n");
+    auto ok = http::reply::status_type::ok;
+    BOOST_REQUIRE(result.statuses == std::vector({ok, ok}));
+    BOOST_REQUIRE_EQUAL(result.connections, 1);
+}
+
+// Unless it closes the connection (RFC 9112 section 9.6).
+SEASTAR_THREAD_TEST_CASE(test_client_doesnt_reuse_a_connection_closed_by_a_skipped_reply) {
+    auto result = send_two_requests_expecting_continue(
+            "HTTP/1.1 103 Early Hints\r\nConnection: close\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n");
+    auto ok = http::reply::status_type::ok;
+    BOOST_REQUIRE(result.statuses == std::vector({ok, ok}));
+    BOOST_REQUIRE_EQUAL(result.connections, 2);
 }
 
 // Sends one reply with the given framing field lines and body, whose content is "abcd", then
