@@ -161,9 +161,10 @@ public:
     /**
      * Search and return a handler by the operation type and url
      *
-     * A single trailing slash in the url is ignored when looking for
-     * an exact match. Match rules see the url as is, so a parameter
-     * that matches until the end of the path keeps trailing slashes.
+     * An exact match is looked for by the url as is, then by the url
+     * without a single trailing slash. Match rules see the url as is,
+     * so a parameter that matches until the end of the path keeps
+     * trailing slashes.
      *
      * @param type the http operation type
      * @param url the request url
