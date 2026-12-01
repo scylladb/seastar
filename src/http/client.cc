@@ -235,6 +235,11 @@ future<connection::reply_ptr> connection::recv_reply() {
             if ((resp->_version != "1.1") || seastar::internal::case_insensitive_cmp()(resp->get_header("Connection"), "close")) {
                 _persistent = false;
             }
+            // The connection no longer speaks HTTP/1.1 after a 101 Switching Protocols.
+            if (resp->_status == reply::status_type::switching_protocols) {
+                _persistent = false;
+                _no_more_requests = "it switched protocols";
+            }
             return make_ready_future<reply_ptr>(std::move(resp));
         });
     });
@@ -259,6 +264,9 @@ future<connection::reply_ptr> connection::recv_reply_skipping(skip what) {
 }
 
 future<connection::reply_ptr> connection::do_make_request(const request& req) {
+    if (_no_more_requests) {
+        return make_exception_future<reply_ptr>(std::runtime_error(format("the connection can't carry another request: {}", _no_more_requests)));
+    }
     return send_request_head(req).then([this, &req] {
         return maybe_wait_for_continue(req).then([this, &req] (reply_ptr cont) {
             if (cont) {
@@ -559,10 +567,6 @@ public:
 // the bytes of the next reply on the connection for this one's body.
 input_stream<char> client::make_body_stream(connection& con, const request& req, reply& rep) {
     if (req._method == "HEAD" || reply_status_has_no_body(rep._status)) {
-        if (reply::classify_status(rep._status) == reply::status_class::informational) {
-            // An interim reply: the final one still follows it on this connection.
-            con._persistent = false;
-        }
         return input_stream<char>(data_source(std::make_unique<skip_body_source>(rep)));
     }
     auto te = rep._headers.find("Transfer-Encoding");
