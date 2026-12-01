@@ -70,14 +70,14 @@ option (Seastar_DEPRECATED_OSTREAM_FORMATTERS
   OFF)
 
 set (Seastar_API_LEVEL
-  "9"
+  "10"
   CACHE
   STRING
-  "Seastar compatibility API level (7=unified CPU/IO scheduling groups, 8=noncopyable function in json_return_type, 9=new sink API")
+  "Seastar compatibility API level (7=unified CPU/IO scheduling groups, 8=noncopyable function in json_return_type, 9=new sink API, 10=co_return and set_value() convert like return")
 
 set_property (CACHE Seastar_API_LEVEL
   PROPERTY
-  STRINGS 7)
+  STRINGS 7 8 9 10)
 
 set (Seastar_SCHEDULING_GROUPS_COUNT
   "16"
