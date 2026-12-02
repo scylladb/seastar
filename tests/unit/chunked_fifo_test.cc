@@ -645,6 +645,100 @@ BOOST_AUTO_TEST_CASE(chunked_fifo_const_iterator) {
     }
 }
 
+template <size_t items_per_chunk, size_t save_free_chunks>
+static void test_push_front() {
+    auto fifo = chunked_fifo<int, items_per_chunk, save_free_chunks>{};
+    auto reference = std::deque<int>{};
+    auto check = [&] {
+        BOOST_REQUIRE_EQUAL(fifo.size(), reference.size());
+        BOOST_REQUIRE_EQUAL(fifo.empty(), reference.empty());
+        BOOST_REQUIRE(std::equal(fifo.begin(), fifo.end(), reference.begin(), reference.end()));
+        BOOST_REQUIRE(std::equal(fifo.cbegin(), fifo.cend(), reference.cbegin(), reference.cend()));
+        if (!reference.empty()) {
+            BOOST_REQUIRE_EQUAL(fifo.front(), reference.front());
+            BOOST_REQUIRE_EQUAL(fifo.back(), reference.back());
+        }
+    };
+
+    // Push to the front of an empty fifo, then cross several chunks.
+    int value = 0;
+    for (size_t i = 0; i < items_per_chunk * 3 + 1; ++i) {
+        fifo.push_front(int(value));
+        reference.push_front(value);
+        ++value;
+        check();
+    }
+    // Mix both ends, so a chunk filled by push_back() gets push_front() items too.
+    for (size_t i = 0; i < items_per_chunk * 4; ++i) {
+        if (i % 3 == 0) {
+            fifo.pop_front();
+            reference.pop_front();
+        } else if (i % 3 == 1) {
+            const int v = value++;
+            fifo.push_front(v);
+            reference.push_front(v);
+        } else {
+            fifo.push_back(value);
+            reference.push_back(value);
+            ++value;
+        }
+        check();
+    }
+    while (!reference.empty()) {
+        fifo.pop_front();
+        reference.pop_front();
+        check();
+    }
+    // Push to the front of a fifo that holds only pushed-back items.
+    fifo.push_back(value);
+    reference.push_back(value);
+    ++value;
+    fifo.push_front(value);
+    reference.push_front(value);
+    check();
+    fifo.clear();
+    reference.clear();
+    check();
+}
+
+BOOST_AUTO_TEST_CASE(chunked_fifo_push_front) {
+    test_push_front<1, 0>();
+    test_push_front<8, 0>();
+    test_push_front<8, 1>();
+    test_push_front<128, 1>();
+}
+
+BOOST_AUTO_TEST_CASE(chunked_fifo_push_front_construct_fail) {
+    // Check that if we fail to construct the item pushed to the front, the
+    // chunk that push_front() added is removed again.
+    class my_exception {};
+    struct typ {
+        int value;
+        explicit typ(int v) : value(v) {}
+        typ(const typ& o) : value(o.value) {
+            if (value < 0) {
+                throw my_exception();
+            }
+        }
+    };
+    chunked_fifo<typ, 2> fifo;
+    const typ bad(-1);
+    fifo.push_back(typ(1));
+    fifo.push_back(typ(2));
+    BOOST_REQUIRE_THROW(fifo.push_front(bad), my_exception);
+    BOOST_REQUIRE_EQUAL(fifo.size(), 2u);
+    BOOST_REQUIRE_EQUAL(fifo.front().value, 1);
+    fifo.pop_front();
+    BOOST_REQUIRE_EQUAL(fifo.front().value, 2);
+    fifo.pop_front();
+    BOOST_REQUIRE_EQUAL(fifo.size(), 0u);
+    BOOST_REQUIRE_EQUAL(fifo.empty(), true);
+    // typ has no move constructor, so the rvalue overload copies, and the copy throws.
+    BOOST_REQUIRE_THROW(fifo.push_front(typ(-1)), my_exception);
+    BOOST_REQUIRE_EQUAL(fifo.size(), 0u);
+    BOOST_REQUIRE_EQUAL(fifo.empty(), true);
+}
+
 BOOST_AUTO_TEST_CASE(chunked_fifo_no_free_chunks_retained) {
     chunked_fifo<int, 1, 0> fifo;
     fifo.push_back(42);
