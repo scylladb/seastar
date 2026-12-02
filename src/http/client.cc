@@ -31,6 +31,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/when_all.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/http/client.hh>
 #include <seastar/http/common.hh>
 #include <seastar/http/request.hh>
@@ -74,14 +75,16 @@ static future<> wait_input_shutdown_in_default_group(connected_socket& fd, share
 static constexpr size_t content_piece_size = 128 * 1024;
 
 // Writes a body given as a string in pieces, so that sending a large body can stop once the server has
-// answered. The stream, the body and the flag belong to the connection and the request, which outlive the
-// write, as the connection waits for it.
-static future<> write_in_pieces(output_stream<char>& out, const sstring& content, const bool& stop) {
+// answered. Sets `broken` when a write fails because the server reset or closed the connection. The stream, the
+// body and the flags belong to the connection and the request, which outlive the write, as the connection waits
+// for it.
+static future<> write_in_pieces(output_stream<char>& out, const sstring& content, const bool& stop, bool& broken) {
     for (size_t written = 0; written < content.size(); written += content_piece_size) {
         if (stop) {
             co_await coroutine::return_exception_ptr(internal::make_body_stopped_error());
         }
-        co_await out.write(content.data() + written, std::min(content.size() - written, content_piece_size));
+        auto piece = std::min(content.size() - written, content_piece_size);
+        co_await internal::note_broken_connection(out.write(content.data() + written, piece), &broken);
     }
 }
 
@@ -97,29 +100,27 @@ connection::connection(connected_socket&& fd, internal::client_ref cr)
 future<> connection::write_body(const request& req) {
     if (req.body_writer) {
         if (req.content_length != 0) {
-            return req.body_writer(internal::make_http_content_length_output_stream(_write_buf, req.content_length, req._bytes_written, &_stop_body)).then([&req] {
+            return req.body_writer(internal::make_http_content_length_output_stream(_write_buf, req.content_length, req._bytes_written, &_stop_body, &_connection_broken)).then([this, &req] {
                 if (req.content_length == req._bytes_written) {
                     return make_ready_future<>();
+                } else if (_stop_body) {
+                    // A body writer that let a stopped write go and returned reports the stop, as for a chunked
+                    // body, rather than a body shorter than its length.
+                    return make_exception_future<>(internal::make_body_stopped_error());
                 } else {
                     return make_exception_future<>(std::runtime_error(format("partial request body write, need {} sent {}", req.content_length, req._bytes_written)));
                 }
             });
         }
-        return req.body_writer(internal::make_http_chunked_output_stream(_write_buf, &_stop_body)).then([this] {
+        return req.body_writer(internal::make_http_chunked_output_stream(_write_buf, &_stop_body, &_connection_broken)).then([this] {
             if (_stop_body) {
                 return make_exception_future<>(internal::make_body_stopped_error());
             }
-            return _write_buf.write("0\r\n\r\n");
+            return internal::note_broken_connection(_write_buf.write("0\r\n\r\n"), &_connection_broken);
         });
     } else if (auto& c = internal::deprecated_content(req); !c.empty()) {
-        // A body that fits in one piece, as most do, is written without the loop, which allocates.
-        if (c.size() <= content_piece_size) {
-            if (_stop_body) {
-                return make_exception_future<>(internal::make_body_stopped_error());
-            }
-            return _write_buf.write(c);
-        }
-        return write_in_pieces(_write_buf, c, _stop_body);
+        // A body that fits in one piece doesn't come here: do_make_request() writes it at once.
+        return write_in_pieces(_write_buf, c, _stop_body, _connection_broken);
     } else {
         return make_ready_future<>();
     }
@@ -215,20 +216,130 @@ future<connection::reply_ptr> connection::recv_final_reply() {
     return recv_reply(skip::interim);
 }
 
+void connection::mark_body_not_sent_whole() noexcept {
+    _persistent = false;
+    _body_cut = true;
+    // The server would take another request for the rest of the body. A 101 has already given its own reason.
+    if (!_no_more_requests) {
+        _no_more_requests = "the body of an earlier request was not sent whole";
+    }
+}
+
+static bool is_error(const reply& rep) {
+    auto status_class = reply::classify_status(rep._status);
+    return status_class == reply::status_class::client_error || status_class == reply::status_class::server_error;
+}
+
+future<connection::reply_ptr> connection::send_body_and_recv_reply(const request& req) {
+    // RFC 9112 section 9.5: a client sending a body watches for a response while it sends it. A server that
+    // rejects a request, for example because its body is too large, may answer before it has read the body.
+    // Then the rest of the body is not sent: it would be discarded, or, if the server closes the connection,
+    // sending it fails and the response may be lost with the connection.
+    bool body_written = false;
+    auto reply = recv_final_reply().then_wrapped([this, &body_written] (future<reply_ptr> f) {
+        if (f.failed()) {
+            // No response can come any more, as after an abort, so the rest of the body is not sent either.
+            _stop_body = true;
+            return f;
+        }
+        auto rep = f.get();
+        // An error says the server doesn't want the rest of the body. Any other response may come from a server
+        // that answers while it still reads the body, which is then sent whole. A server that answers before it
+        // has read the whole body says whether it will read the rest or close the connection (RFC 9110 section
+        // 10.1.1), so the connection is reused as after any other response, unless the body was not sent whole.
+        if (!body_written && is_error(*rep)) {
+            // Fails the next write of the body. The connection is not shut down for that: a TLS session would
+            // stop reading as well, and the body of the response is still to be read.
+            _stop_body = true;
+        }
+        return make_ready_future<reply_ptr>(std::move(rep));
+    });
+    // A body writer that throws must not end this function before the reading, which refers to its variables.
+    auto written = co_await coroutine::as_future(futurize_invoke([this, &req] {
+        return write_body(req);
+    }).then([this] {
+        return internal::note_broken_connection(_write_buf.flush(), &_connection_broken);
+    }));
+    // The whole body is now with the connection, though flushes are batched and it may not have left yet: a
+    // response read from now on has nothing left to stop.
+    body_written = true;
+    if (!written.failed()) {
+        co_return co_await std::move(reply);
+    }
+    mark_body_not_sent_whole();
+    auto write_error = written.get_exception();
+    // Reading failed first and stopped the body, so its error tells why the write failed, whatever the body
+    // writer made of the stopped write. A server that closes a kept-alive connection just as the next request
+    // starts on it makes the read fail at once, with an error that a retry strategy retries. The failure is
+    // already in `reply`: the continuation above that stops the body returns a ready future.
+    if (reply.failed()) {
+        co_return coroutine::exception(reply.get_exception());
+    }
+    // When the server reset or closed the connection, reading ends by itself, so it goes on: an error response
+    // that came before the failure is still returned, not the write error. Otherwise, as when the body writer
+    // failed on its own, for example because its source connection broke, the connection may stay open and a
+    // response might never come, so reading stops unless the response has arrived.
+    bool input_shut = !reply.available() && !_connection_broken;
+    if (input_shut) {
+        _fd.shutdown_input();
+    }
+    auto replied = co_await coroutine::as_future(std::move(reply));
+    if (replied.failed()) {
+        replied.ignore_ready_future();
+        co_return coroutine::exception(std::move(write_error));
+    }
+    auto rep = replied.get();
+    // Only an error response explains a body that could not be sent whole. After any other, the server may
+    // not have received all of it, so the error of the write is returned, as is a body writer's error of its
+    // own. So it is after a response parsed just as the write failed, before reading was stopped above: its
+    // body may no longer be readable, and the write failed first as the client saw it.
+    if (input_shut || !is_error(*rep)) {
+        co_return coroutine::exception(std::move(write_error));
+    }
+    co_return rep;
+}
+
 future<connection::reply_ptr> connection::do_make_request(const request& req) {
     if (_no_more_requests) {
         return make_exception_future<reply_ptr>(std::runtime_error(format("the connection can't carry another request: {}", _no_more_requests)));
     }
+    // An earlier request may have left the body flags set even though its body was sent whole: an error response
+    // that came after its body writer had finished, but before the final flush.
+    _stop_body = false;
+    _connection_broken = false;
     return send_request_head(req).then([this, &req] {
         return maybe_wait_for_continue(req).then([this, &req] (reply_ptr cont) {
+            bool has_body = req.body_writer || !internal::deprecated_content(req).empty();
             if (cont) {
+                if (has_body) {
+                    // The response came instead of 100 Continue, so the body was not sent. Unlike after an early
+                    // error in the middle of the body, it isn't sent even when it is short, and the connection is
+                    // not kept: whether the server still expects the body is not known. Sent, the body may be
+                    // taken for the next request; not sent, the next request may be taken for the body.
+                    mark_body_not_sent_whole();
+                }
                 return make_ready_future<reply_ptr>(std::move(cont));
             }
-
-            return write_body(req).then([this] {
-                return _write_buf.flush().then([this] {
-                    return recv_final_reply();
-                });
+            auto& c = internal::deprecated_content(req);
+            if (req.body_writer || c.size() > content_piece_size) {
+                return send_body_and_recv_reply(req);
+            }
+            // A body given as a string that fits in one piece, as most do, is written at once, so nothing of it
+            // would be left to stop once a response comes. Its response is read after it, as for a request
+            // without a body, which saves watching for the response while sending. A server that answers early
+            // and closes the connection before the body has left makes the write fail, and the write error is
+            // returned instead of the response, as before.
+            auto written = c.empty() ? _write_buf.flush() : _write_buf.write(c).then([this] {
+                return _write_buf.flush();
+            });
+            return written.then_wrapped([this, has_body] (future<> f) {
+                if (f.failed()) {
+                    if (has_body) {
+                        mark_body_not_sent_whole();
+                    }
+                    return make_exception_future<reply_ptr>(f.get_exception());
+                }
+                return recv_final_reply();
             });
         });
     });
@@ -261,6 +372,12 @@ void connection::shutdown() noexcept {
 }
 
 future<> connection::close() noexcept {
+    // A body that was not sent whole may have left some of it in the output buffer, which closing would flush,
+    // to a server that may have stopped reading. Shutting the output down first makes that flush fail at once
+    // on plain TCP, and over TLS once the session's bye timeout has passed.
+    if (_body_cut) {
+        _fd.shutdown_output();
+    }
     // #2661. At least output stream close can fail with exception, because
     // the stream will do a flush. If connection never managed to send data, we
     // will throw again here. Need to suppress these exceptions.
