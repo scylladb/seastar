@@ -112,16 +112,53 @@ std::exception_ptr make_body_stopped_error() {
     return std::make_exception_ptr(body_stopped_error());
 }
 
+// Whether a write failed because the peer reset or closed the connection, which ends reading from it too. The
+// error of the socket may come nested in another, as in one of a TLS session.
+static bool breaks_connection(std::exception_ptr ep) {
+    while (ep) {
+        try {
+            std::rethrow_exception(ep);
+        } catch (const std::system_error& e) {
+            // As error conditions, so that a code of another category that maps to them matches too, such as
+            // one of std::generic_category().
+            if (e.code() == std::errc::broken_pipe || e.code() == std::errc::connection_reset) {
+                return true;
+            }
+            auto nested = dynamic_cast<const std::nested_exception*>(&e);
+            ep = nested ? nested->nested_ptr() : nullptr;
+        } catch (const std::nested_exception& nested) {
+            ep = nested.nested_ptr();
+        } catch (...) {
+            return false;
+        }
+    }
+    return false;
+}
+
+future<> note_broken_connection(future<> written, bool* broken) {
+    if (broken == nullptr) {
+        return written;
+    }
+    return std::move(written).handle_exception([broken] (std::exception_ptr ep) {
+        if (breaks_connection(ep)) {
+            *broken = true;
+        }
+        return make_exception_future<>(std::move(ep));
+    });
+}
+
 class http_chunked_data_sink_impl : public data_sink_impl {
     output_stream<char>& _out;
     const bool* _stop;
+    bool* _connection_broken;
 
     future<> write_size(size_t s) {
         auto req = format("{:x}\r\n", s);
         return _out.write(req);
     }
 public:
-    http_chunked_data_sink_impl(output_stream<char>& out, const bool* stop) : _out(out), _stop(stop) {
+    http_chunked_data_sink_impl(output_stream<char>& out, const bool* stop, bool* connection_broken)
+            : _out(out), _stop(stop), _connection_broken(connection_broken) {
     }
 #if SEASTAR_API_LEVEL >= 9
     future<> put(std::span<temporary_buffer<char>> data) override {
@@ -144,11 +181,16 @@ public:
         auto buffers = std::vector<temporary_buffer<char>>(
                 std::make_move_iterator(data.begin()),
                 std::make_move_iterator(data.end()));
-        return write_size(size).then([this, buffers = std::move(buffers)] () mutable {
+        return note_broken_connection(write_size(size).then([this, buffers = std::move(buffers)] () mutable {
+            if (_stop && *_stop) {
+                // Stopped while the size was being written. A stopped body ends the connection, so the chunk
+                // need not be completed.
+                return make_exception_future<>(make_body_stopped_error());
+            }
             return _out.write(std::span<temporary_buffer<char>>(buffers));
         }).then([this] {
             return _out.write("\r\n", 2);
-        });
+        }), _connection_broken);
     }
 #else
     virtual future<> put(net::packet data) override {
@@ -170,11 +212,15 @@ private:
             return make_ready_future<>();
         }
         auto size = buf.size();
-        return write_size(size).then([this, buf = std::move(buf)] () mutable {
+        return note_broken_connection(write_size(size).then([this, buf = std::move(buf)] () mutable {
+            if (_stop && *_stop) {
+                // As in put() above.
+                return make_exception_future<>(make_body_stopped_error());
+            }
             return _out.write(buf.get(), buf.size());
         }).then([this] () mutable {
             return _out.write("\r\n", 2);
-        });
+        }), _connection_broken);
     }
     virtual future<> close() override {
         return  make_ready_future<>();
@@ -183,15 +229,15 @@ private:
 
 class http_chunked_data_sink : public data_sink {
 public:
-    http_chunked_data_sink(output_stream<char>& out, const bool* stop)
+    http_chunked_data_sink(output_stream<char>& out, const bool* stop, bool* connection_broken)
         : data_sink(std::make_unique<http_chunked_data_sink_impl>(
-                out, stop)) {}
+                out, stop, connection_broken)) {}
 };
 
-output_stream<char> make_http_chunked_output_stream(output_stream<char>& out, const bool* stop) {
+output_stream<char> make_http_chunked_output_stream(output_stream<char>& out, const bool* stop, bool* connection_broken) {
     output_stream_options opts;
     opts.trim_to_size = true;
-    return output_stream<char>(http_chunked_data_sink(out, stop), default_body_sink_buffer_size, opts);
+    return output_stream<char>(http_chunked_data_sink(out, stop, connection_broken), default_body_sink_buffer_size, opts);
 }
 
 class http_content_length_data_sink_impl : public data_sink_impl {
@@ -199,13 +245,15 @@ class http_content_length_data_sink_impl : public data_sink_impl {
     const size_t _limit;
     size_t& _bytes_written;
     const bool* _stop;
+    bool* _connection_broken;
 
 public:
-    http_content_length_data_sink_impl(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop)
+    http_content_length_data_sink_impl(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop, bool* connection_broken)
             : _out(out)
             , _limit(total_len)
             , _bytes_written(bytes_written)
             , _stop(stop)
+            , _connection_broken(connection_broken)
     {
         // at the very beginning, 0 bytes were written
         _bytes_written = 0;
@@ -222,7 +270,7 @@ public:
         if (_bytes_written + size > _limit) {
             return make_exception_future<>(std::runtime_error(format("body content length overflow: want {} limit {}", _bytes_written + size, _limit)));
         }
-        return _out.write(data).then([this, size] {
+        return note_broken_connection(_out.write(data), _connection_broken).then([this, size] {
             _bytes_written += size;
         });
     }
@@ -238,7 +286,7 @@ public:
         if (_bytes_written + size > _limit) {
             return make_exception_future<>(std::runtime_error(format("body content length overflow: want {} limit {}", _bytes_written + size, _limit)));
         }
-        return _out.write(std::move(data)).then([this, size] {
+        return note_broken_connection(_out.write(std::move(data)), _connection_broken).then([this, size] {
             _bytes_written += size;
         });
     }
@@ -256,7 +304,7 @@ public:
             return make_exception_future<>(std::runtime_error(format("body content length overflow: want {} limit {}", _bytes_written + buf.size(), _limit)));
         }
 
-        return _out.write(buf.get(), size).then([this, size] {
+        return note_broken_connection(_out.write(buf.get(), size), _connection_broken).then([this, size] {
             _bytes_written += size;
         });
     }
@@ -268,16 +316,16 @@ public:
 
 class http_content_length_data_sink : public data_sink {
 public:
-    http_content_length_data_sink(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop)
-        : data_sink(std::make_unique<http_content_length_data_sink_impl>(out, total_len, bytes_written, stop))
+    http_content_length_data_sink(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop, bool* connection_broken)
+        : data_sink(std::make_unique<http_content_length_data_sink_impl>(out, total_len, bytes_written, stop, connection_broken))
     {
     }
 };
 
-output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop) {
+output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop, bool* connection_broken) {
     output_stream_options opts;
     opts.trim_to_size = true;
-    return output_stream<char>(http_content_length_data_sink(out, total_len, bytes_written, stop), default_body_sink_buffer_size, opts);
+    return output_stream<char>(http_content_length_data_sink(out, total_len, bytes_written, stop, connection_broken), default_body_sink_buffer_size, opts);
 }
 
 }
