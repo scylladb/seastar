@@ -65,6 +65,12 @@ public:
         if (res == params.end()) {
             return "";
         }
+        if (res->second.empty()) {
+            // A parameter that matches until the end of the path is set
+            // to an empty string (without the '/' prefix) when nothing
+            // follows the matched prefix
+            return "";
+        }
         auto raw_path_param = res->second.substr(1);
         auto decoded_path_param = sstring{};
         auto ok = seastar::http::internal::path_decode(raw_path_param, decoded_path_param);
