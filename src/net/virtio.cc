@@ -39,6 +39,7 @@
 #include <seastar/core/internal/pollable_fd.hh>
 #include <seastar/core/internal/poll.hh>
 #include "core/vla.hh"
+#include "virtio-tx.hh"
 #include <seastar/core/reactor.hh>
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/align.hh>
@@ -574,7 +575,16 @@ qp::txq::post(circular_buffer<packet>& pb) {
 
     _packets.clear();
 
-    while (!pb.empty() && pb.front().nr_frags() + 1 <= _ring.available_descriptors().current()) {
+    while (!pb.empty()) {
+        auto& front = pb.front();
+        const auto admission = prepare_tx_packet(
+                front, _ring.size(), _ring.available_descriptors().current());
+        if (admission.linearized) {
+            ++_dev._stats.tx.linearized;
+        }
+        if (!admission.ready) {
+            break;
+        }
         net_hdr_mrg vhdr = {};
         auto p = std::move(pb.front());
 
@@ -789,11 +799,10 @@ public:
 };
 
 static size_t config_ring_size(const virtio_options& opts) {
-    if (opts.event_index) {
-        return opts.virtio_ring_size.get_value();
-    } else {
-        return 256;
-    }
+    const auto ring_size = opts.event_index
+            ? opts.virtio_ring_size.get_value()
+            : 256;
+    return validate_ring_size(ring_size);
 }
 
 qp_vhost::qp_vhost(device *dev, const native_stack_options& opts)
