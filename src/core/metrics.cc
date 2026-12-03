@@ -184,7 +184,8 @@ bool impl::impl::apply_relabeling(const relabel_config& rc, metric_info& info) {
         case relabel_config::relabel_action::report_when_empty:
         case relabel_config::relabel_action::skip_when_empty: {
             info.should_skip_when_empty = (rc.action == relabel_config::relabel_action::skip_when_empty) ? skip_when_empty::yes : skip_when_empty::no;
-            return false;
+            // Unused metrics aren't reported, so the metadata changes
+            return true;
         }
         case relabel_config::relabel_action::drop_label: {
             if (info.id.labels().find(rc.target_label) != info.id.labels().end()) {
@@ -450,16 +451,24 @@ foreign_ptr<values_reference> get_values() {
     shared_ptr<values_copy> res_ref = ::seastar::make_shared<values_copy>();
     auto& res = *(res_ref.get());
     auto& mv = res.values;
-    res.metadata = get_local_impl()->metadata();
-    auto& collectors = get_local_impl()->collectors();
+    // Each collector is collected once per scrape, and its snapshot is kept
+    // until all the values were read.
+    std::unordered_set<internal::collector_base*> collectors;
     auto reset_collectors = defer([&collectors] () noexcept {
         for (auto c : collectors) {
             c->reset();
         }
     });
-    // Before any metric function, since those of a collector's metrics read what it collects.
-    for (auto c : collectors) {
-        c->collect();
+    get_local_impl()->update_used_metrics(collectors);
+    res.metadata = get_local_impl()->metadata();
+    res.generation = get_local_impl()->generation();
+    // Before any metric function, since those of a collector's metrics read
+    // what it collects. update_used_metrics() collected those of the metrics
+    // reported then, which include those reported now.
+    for (auto c : get_local_impl()->collectors()) {
+        if (collectors.insert(c).second) {
+            c->collect();
+        }
     }
     auto & functions = get_local_impl()->functions();
     for (auto&& i : functions) {
@@ -500,12 +509,18 @@ void impl::update_metrics_if_needed() {
         _current_collectors.clear();
         _current_metrics.resize(_value_map.size());
         std::unordered_set<internal::collector_base*> distinct_collectors;
+        _unused_metrics.clear();
         size_t i = 0;
         for (auto&& mf : _value_map) {
             metric_metadata_fifo metrics;
             _current_metrics[i].clear();
             for (auto&& m : mf.second) {
                 if (m.second && m.second->is_enabled()) {
+                    auto& info = m.second->info();
+                    if (info.should_skip_when_empty && !info.was_used) {
+                        _unused_metrics.push_back(m.second);
+                        continue;
+                    }
                     metrics.emplace_back(m.second->info().id.internalized_labels(), m.second->info().should_skip_when_empty);
                     _current_metrics[i].emplace_back(m.second->get_function());
                     if (auto c = m.second->get_collector()) {
@@ -525,8 +540,34 @@ void impl::update_metrics_if_needed() {
         _current_collectors.assign_range(distinct_collectors);
         _metadata = mt_ref;
         _dirty = false;
+        ++_generation;
 
         gc_internalized_labels();
+    }
+}
+
+void impl::update_used_metrics(std::unordered_set<internal::collector_base*>& collected) {
+    update_metrics_if_needed();
+    // The functions of a collector's metrics read what it collects, so
+    // collect for the polled metrics too. The reported metrics' collectors
+    // are collected here as well, so that a collector shared by both is
+    // collected only once.
+    auto collect = [&collected] (internal::collector_base* c) {
+        if (c && collected.insert(c).second) {
+            c->collect();
+        }
+    };
+    for (auto c : _current_collectors) {
+        collect(c);
+    }
+    for (auto& m : _unused_metrics) {
+        collect(m->get_collector());
+    }
+    for (auto& m : _unused_metrics) {
+        if (!(*m)().is_empty()) {
+            m->info().was_used = true;
+            dirty();
+        }
     }
 }
 
@@ -634,23 +675,10 @@ void impl::set_metric_family_configs(const std::vector<metric_family_config>& fa
             }
         }
     }
-
-    if (!_metadata) {
-        // The metadata structure may not have been built yet,
-        // or it may rebuild right now, in this case just return
-        // and it will be updated the next time, setting the dirty to true
-        // is just in case we are somehow in the middle of rebuilding the
-        // metadata.
-        dirty();
-        return;
-    }
-    for (auto& mf_metadata: *_metadata) {
-        for  (const auto& fc : family_config) {
-            if (fc.name == mf_metadata.mf.name || fc.regex_name.match(mf_metadata.mf.name)) {
-                mf_metadata.mf.aggregate_labels = fc.aggregate_labels;
-            }
-        }
-    }
+    // Readers may hold the current metadata (and its generation) across
+    // preemption points, so instead of modifying it in place, publish new
+    // metadata with a new generation on the next read.
+    dirty();
 }
 }
 
