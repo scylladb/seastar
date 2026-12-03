@@ -1,0 +1,43 @@
+# Shoal version 14, as changes to version 15. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+1518d
+1419d
+1208,1259d
+8d
+=== change commands.hh
+266,268d
+203,210d
+134,136d
+14d
+=== change feed.hh
+44,45d
+=== delete latency.hh
+=== change log.cc
+150,152d
+113,116d
+111d
+14d
+=== change log.hh
+47,48d
+19,29d
+6d
+=== change main.cc
+951,958d
+938,940d
+749,757c
+            shoal_log.warn("connection with {} failed: {}", address,
+                           formattable(e));
+.
+442,446d
+10d
+1c
+// Shoal, version 14: a Redis-compatible key-value server that uses every
+.
+=== change replication.cc
+71,101d
+68d
+4d
+=== change replication.hh
+87,88d
+78d
+8d

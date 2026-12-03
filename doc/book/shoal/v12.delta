@@ -1,0 +1,71 @@
+# Shoal version 12, as changes to version 13. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+11,25c
+add_executable(shoal main.cc resp.cc commands.cc pubsub.cc log.cc)
+.
+9d
+2c
+cmake_minimum_required(VERSION 3.13...3.30)
+.
+=== delete admin.cc
+=== delete admin.hh
+=== delete api/admin.json
+=== change commands.cc
+1480,1533d
+1296,1304c
+    return cmd->run(db, std::move(req), hung_up);
+.
+852a
+    co_await db.invoke_on_all([] (store& s) {
+        // Not awaited: it holds the store's background gate, from now, since
+        // with_scheduling_group() may only schedule the call for later.
+        auto holder = s.background.try_hold();
+        if (!holder) {
+            store::shards_rewriting--;      // Shoal is stopping
+            return;
+        }
+        (void)with_scheduling_group(s.groups.rewrite, [&s] {
+            return s.rewrite_log();
+        }).finally([holder = std::move(*holder)] {});
+    });
+.
+849c
+    // Claim the rewrite for every shard in one step: of two requests at
+    // the same time, only one finds no shard rewriting.
+    unsigned none = 0;
+    if (!store::shards_rewriting.compare_exchange_strong(
+            none, this_smp_shard_count())) {
+.
+=== change commands.hh
+245,252d
+240,242c
+// Executes, on this shard, a request for which batch_shard() returned
+// nothing, and returns its reply, or nothing, if the client gets no reply.
+// The command sends work to other shards as it needs. A command that
+// waits, such as BLPOP, stops waiting when hung_up is triggered.
+.
+=== change main.cc
+1011,1012d
+956,960d
+887,889d
+871,880c
+        co_await run(db, srv, opts);
+.
+837,838d
+772,779d
+754,755c
+future<> run(sharded<store>& db, sharded<server>& srv, options opts) {
+.
+733,751d
+671c
+        if (_tls) {
+.
+614c
+    if (!_opts.tls_port) {
+.
+268,271d
+59,60d
+25,26d
+1c
+// Shoal, version 12: a Redis-compatible key-value server that uses every
+.

@@ -1,0 +1,55 @@
+# Shoal version 3, as changes to version 4. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+10c
+add_executable(shoal main.cc resp.cc commands.cc)
+.
+=== change commands.cc
+221d
+211,217c
+    co_await clear_gently(old);
+.
+192,200d
+=== change main.cc
+177,181d
+161,172c
+        ("port", boost::program_options::value<uint16_t>()->default_value(6379),
+         "TCP port to listen on");
+.
+137,151d
+134d
+128c
+        (void)handle_connection(db, std::move(socket)).handle_exception(
+.
+113d
+101,104d
+65,94c
+    co_await out.close();
+.
+63c
+        co_await out.write(error_reply(message));
+.
+43,55c
+            co_await execute(db, *req, out);
+            co_await out.flush();
+.
+34,38c
+// snippet: handle-connection
+// Serves one client: reads its requests, executes them on the store, and
+// sends back the replies, until the client disconnects.
+future<> handle_connection(store& db, connected_socket s) {
+    // Send each reply as soon as it's flushed (see the text).
+    s.set_nodelay(true);
+    auto in = s.input();
+    auto out = s.output();
+.
+29,31d
+20,22d
+18d
+16d
+6,7d
+3d
+1c
+// Shoal, version 3: a Redis-compatible key-value server on a single shard.
+.
+=== delete pubsub.cc
+=== delete pubsub.hh

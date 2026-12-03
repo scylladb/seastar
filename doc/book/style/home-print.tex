@@ -1,0 +1,5 @@
+% The A4 and US Letter editions, for printing at home (tools/build.py
+% --paper a4|letter): their lines may stretch more than the book's, rather
+% than let a long name in code stick out into the margin. The book's own
+% edition doesn't need it: its text was written to break well.
+\AtBeginDocument{\setlength{\emergencystretch}{6em}}
