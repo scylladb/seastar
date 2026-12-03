@@ -118,9 +118,9 @@ public:
     // only useful if you do not rely on data accuracy (e.g. prefetch)
     T& access_element_unsafe(size_t idx) noexcept;
 private:
-    void expand();
     void expand(size_t);
-    void maybe_expand(size_t nr = 1);
+    template <bool AtFront, typename... Args>
+    void expand_and_emplace(Args&&... args);
     size_t mask(size_t idx) const;
 
     template<typename CB, typename ValueType>
@@ -315,12 +315,6 @@ circular_buffer<T, Alloc>::~circular_buffer() {
 
 template <typename T, typename Alloc>
 void
-circular_buffer<T, Alloc>::expand() {
-    expand(std::max<size_t>(_impl.capacity * 2, 1));
-}
-
-template <typename T, typename Alloc>
-void
 circular_buffer<T, Alloc>::expand(size_t new_cap) {
     auto new_storage = _impl.allocate(new_cap);
     auto p = new_storage;
@@ -348,32 +342,61 @@ circular_buffer<T, Alloc>::expand(size_t new_cap) {
 }
 
 template <typename T, typename Alloc>
-inline
+template <bool AtFront, typename... Args>
 void
-circular_buffer<T, Alloc>::maybe_expand(size_t nr) {
-    if (_impl.end - _impl.begin + nr > _impl.capacity) {
-        expand();
+circular_buffer<T, Alloc>::expand_and_emplace(Args&&... args) {
+    auto old_size = size();
+    auto new_cap = std::max<size_t>(_impl.capacity * 2, 1);
+    auto new_storage = _impl.allocate(new_cap);
+    auto new_elem = AtFront ? new_storage : new_storage + old_size;
+    auto transfer_start = AtFront ? new_storage + 1 : new_storage;
+
+    try {
+        std::allocator_traits<Alloc>::construct(_impl, new_elem, std::forward<Args>(args)...);
+    } catch (...) {
+        _impl.deallocate(new_storage, new_cap);
+        throw;
     }
+
+    auto p = transfer_start;
+    try {
+        for_each([this, &p] (T& obj) {
+            transfer_pass1(_impl, &obj, p);
+            p++;
+        });
+    } catch (...) {
+        while (p != transfer_start) {
+            std::allocator_traits<Alloc>::destroy(_impl, --p);
+        }
+        std::allocator_traits<Alloc>::destroy(_impl, new_elem);
+        _impl.deallocate(new_storage, new_cap);
+        throw;
+    }
+
+    p = transfer_start;
+    for_each([this, &p] (T& obj) {
+        transfer_pass2(_impl, &obj, p++);
+    });
+
+    std::swap(_impl.storage, new_storage);
+    std::swap(_impl.capacity, new_cap);
+    _impl.begin = 0;
+    _impl.end = old_size + 1;
+    _impl.deallocate(new_storage, new_cap);
 }
 
 template <typename T, typename Alloc>
 inline
 void
 circular_buffer<T, Alloc>::push_front(const T& data) {
-    maybe_expand();
-    auto p = &_impl.storage[mask(_impl.begin - 1)];
-    std::allocator_traits<Alloc>::construct(_impl, p, data);
-    --_impl.begin;
+    emplace_front(data);
 }
 
 template <typename T, typename Alloc>
 inline
 void
 circular_buffer<T, Alloc>::push_front(T&& data) {
-    maybe_expand();
-    auto p = &_impl.storage[mask(_impl.begin - 1)];
-    std::allocator_traits<Alloc>::construct(_impl, p, std::move(data));
-    --_impl.begin;
+    emplace_front(std::move(data));
 }
 
 template <typename T, typename Alloc>
@@ -381,7 +404,10 @@ template <typename... Args>
 inline
 void
 circular_buffer<T, Alloc>::emplace_front(Args&&... args) {
-    maybe_expand();
+    if (size() == capacity()) [[unlikely]] {
+        expand_and_emplace<true>(std::forward<Args>(args)...);
+        return;
+    }
     auto p = &_impl.storage[mask(_impl.begin - 1)];
     std::allocator_traits<Alloc>::construct(_impl, p, std::forward<Args>(args)...);
     --_impl.begin;
@@ -391,20 +417,14 @@ template <typename T, typename Alloc>
 inline
 void
 circular_buffer<T, Alloc>::push_back(const T& data) {
-    maybe_expand();
-    auto p = &_impl.storage[mask(_impl.end)];
-    std::allocator_traits<Alloc>::construct(_impl, p, data);
-    ++_impl.end;
+    emplace_back(data);
 }
 
 template <typename T, typename Alloc>
 inline
 void
 circular_buffer<T, Alloc>::push_back(T&& data) {
-    maybe_expand();
-    auto p = &_impl.storage[mask(_impl.end)];
-    std::allocator_traits<Alloc>::construct(_impl, p, std::move(data));
-    ++_impl.end;
+    emplace_back(std::move(data));
 }
 
 template <typename T, typename Alloc>
@@ -412,7 +432,10 @@ template <typename... Args>
 inline
 void
 circular_buffer<T, Alloc>::emplace_back(Args&&... args) {
-    maybe_expand();
+    if (size() == capacity()) [[unlikely]] {
+        expand_and_emplace<false>(std::forward<Args>(args)...);
+        return;
+    }
     auto p = &_impl.storage[mask(_impl.end)];
     std::allocator_traits<Alloc>::construct(_impl, p, std::forward<Args>(args)...);
     ++_impl.end;
