@@ -32,6 +32,7 @@
 #include <chrono>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <ranges>
 #if __has_include(<version>)
 #include <version>
@@ -642,6 +643,58 @@ BOOST_AUTO_TEST_CASE(chunked_fifo_const_iterator) {
         fifo.pop_front();
         reference.pop_front();
         BOOST_REQUIRE(std::equal(fifo.cbegin(), fifo.cend(), reference.cbegin(), reference.cend()));
+    }
+}
+
+namespace seastar::internal {
+struct chunked_fifo_tester {
+    template <typename Fifo>
+    static void advance_front_chunk_indices(Fifo& fifo, unsigned delta) {
+        fifo._front_chunk->begin += delta;
+        fifo._front_chunk->end += delta;
+    }
+};
+}
+
+BOOST_AUTO_TEST_CASE(chunked_fifo_iterator_wraparound) {
+    constexpr unsigned items_per_chunk = 8;
+    constexpr unsigned offset = std::numeric_limits<unsigned>::max() - (items_per_chunk - 1);
+
+    auto fifo = chunked_fifo<int, items_per_chunk>{};
+    auto reference = std::deque<int>{};
+
+    auto verify = [&] {
+        BOOST_REQUIRE_EQUAL(fifo.size(), reference.size());
+        BOOST_REQUIRE(std::equal(fifo.begin(), fifo.end(), reference.begin(), reference.end()));
+        BOOST_REQUIRE(std::equal(fifo.cbegin(), fifo.cend(), reference.cbegin(), reference.cend()));
+        auto copy = fifo;
+        BOOST_REQUIRE(copy == fifo);
+        BOOST_REQUIRE(std::equal(copy.begin(), copy.end(), reference.begin(), reference.end()));
+    };
+
+    fifo.push_back(0);
+    reference.push_back(0);
+    seastar::internal::chunked_fifo_tester::advance_front_chunk_indices(fifo, offset);
+
+    int next_val = 1;
+    for (int i = 0; i < 6; ++i) {
+        fifo.push_back(next_val);
+        reference.push_back(next_val++);
+        fifo.pop_front();
+        reference.pop_front();
+        verify();
+    }
+
+    for (unsigned i = 0; i < items_per_chunk * 2; ++i) {
+        fifo.push_back(next_val);
+        reference.push_back(next_val++);
+        verify();
+    }
+
+    while (!reference.empty()) {
+        fifo.pop_front();
+        reference.pop_front();
+        verify();
     }
 }
 
