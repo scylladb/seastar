@@ -44,6 +44,69 @@ packet make_fragmented_packet(std::size_t nr_frags) {
     return packet(std::span<temporary_buffer<char>>(buffers.data(), buffers.size()));
 }
 
+packet make_packet_with_trailing_empty_fragments(std::size_t nr_empty_frags) {
+    std::vector<temporary_buffer<char>> buffers;
+    buffers.reserve(nr_empty_frags + 1);
+
+    temporary_buffer<char> payload(1);
+    payload.get_write()[0] = 0x5a;
+    buffers.push_back(std::move(payload));
+
+    for (std::size_t i = 0; i < nr_empty_frags; ++i) {
+        buffers.emplace_back(0);
+    }
+
+    return packet(std::span<temporary_buffer<char>>(buffers.data(), buffers.size()));
+}
+
+}
+
+BOOST_AUTO_TEST_CASE(test_virtio_tx_linearizes_packet_with_only_empty_fragments) {
+    constexpr std::size_t ring_size = 256;
+    std::vector<temporary_buffer<char>> buffers;
+    buffers.reserve(ring_size);
+
+    for (std::size_t i = 0; i < ring_size; ++i) {
+        buffers.emplace_back(0);
+    }
+
+    packet p(std::span<temporary_buffer<char>>(buffers.data(), buffers.size()));
+
+    BOOST_REQUIRE_EQUAL(p.len(), 0u);
+    BOOST_REQUIRE_EQUAL(p.nr_frags(), ring_size);
+
+    const auto admission = prepare_tx_packet(p, ring_size, ring_size);
+
+    BOOST_REQUIRE(admission.linearized);
+    BOOST_CHECK(admission.ready);
+    BOOST_CHECK_EQUAL(p.len(), 0u);
+    BOOST_CHECK_EQUAL(p.nr_frags(), 1u);
+    BOOST_CHECK_EQUAL(p.frag(0).size, 0u);
+
+    const auto retry = prepare_tx_packet(p, ring_size, ring_size);
+    BOOST_CHECK(!retry.linearized);
+    BOOST_CHECK(retry.ready);
+}
+
+BOOST_AUTO_TEST_CASE(test_virtio_tx_linearizes_packet_with_trailing_empty_fragments) {
+    constexpr std::size_t ring_size = 256;
+    auto p = make_packet_with_trailing_empty_fragments(ring_size);
+
+    BOOST_REQUIRE_EQUAL(p.len(), 1u);
+    BOOST_REQUIRE_EQUAL(p.nr_frags(), ring_size + 1);
+
+    const auto admission = prepare_tx_packet(p, ring_size, ring_size);
+
+    BOOST_REQUIRE(admission.linearized);
+    BOOST_CHECK(admission.ready);
+    BOOST_CHECK_EQUAL(p.nr_frags(), 1u);
+    BOOST_REQUIRE_EQUAL(p.frag(0).size, 1u);
+    BOOST_CHECK_EQUAL(p.frag(0).base[0], static_cast<char>(0x5a));
+
+    // Retrying admission must not linearize the packet again.
+    const auto retry = prepare_tx_packet(p, ring_size, ring_size);
+    BOOST_CHECK(!retry.linearized);
+    BOOST_CHECK(retry.ready);
 }
 
 BOOST_AUTO_TEST_CASE(test_virtio_tx_linearizes_packet_exceeding_ring_capacity) {
