@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <queue>
 #include <string>
 #include <vector>
@@ -586,14 +587,19 @@ qp::txq::post(circular_buffer<packet>& pb) {
         try {
             admission = prepare_tx_packet(
                     front, _ring.size(), _ring.available_descriptors().current());
-        } catch (...) {
-            // Preserve packets whose descriptors were reserved in earlier
-            // iterations before propagating a packet preparation failure.
+        } catch (const std::bad_alloc&) {
+            // Linearization may leave the packet unusable after allocation
+            // failure, so drop it rather than retrying it.
+            pb.pop_front();
+
+            // Publish packets staged before the failed packet so their
+            // descriptor reservations are released by normal completion.
             if (!_packets.empty()) {
                 _ring.post(_packets.begin(), _packets.end());
                 _dev._stats.tx.good.update_frags_stats(nr_frags, bytes);
+                return _packets.size();
             }
-            throw;
+            return 0;
         }
         if (admission.linearized) {
             ++_dev._stats.tx.linearized;
