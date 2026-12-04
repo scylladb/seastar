@@ -58,6 +58,8 @@ namespace virtio {
 
 using phys = uint64_t;
 
+static size_t config_ring_size(const virtio_options& opts);
+
 phys virt_to_phys(void* p) {
     return reinterpret_cast<uintptr_t>(p);
 }
@@ -111,7 +113,10 @@ private:
 public:
     device(const virtio_options& opts, const program_options::value<std::string>& lro)
        : _features(setup_features(opts, lro))
-       {}
+    {
+        // Validate synchronously, before local queues are initialized on shards.
+        (void)config_ring_size(opts);
+    }
     ethernet_address hw_address() override {
         return { 0x12, 0x23, 0x34, 0x56, 0x67, 0x78 };
     }
@@ -577,8 +582,19 @@ qp::txq::post(circular_buffer<packet>& pb) {
 
     while (!pb.empty()) {
         auto& front = pb.front();
-        const auto admission = prepare_tx_packet(
-                front, _ring.size(), _ring.available_descriptors().current());
+        tx_packet_admission admission;
+        try {
+            admission = prepare_tx_packet(
+                    front, _ring.size(), _ring.available_descriptors().current());
+        } catch (...) {
+            // Preserve packets whose descriptors were reserved in earlier
+            // iterations before propagating a packet preparation failure.
+            if (!_packets.empty()) {
+                _ring.post(_packets.begin(), _packets.end());
+                _dev._stats.tx.good.update_frags_stats(nr_frags, bytes);
+            }
+            throw;
+        }
         if (admission.linearized) {
             ++_dev._stats.tx.linearized;
         }
