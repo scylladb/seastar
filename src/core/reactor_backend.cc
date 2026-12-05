@@ -135,8 +135,9 @@ aio_storage_context::iocb_pool::iocb_pool() {
 #endif
 }
 
-aio_storage_context::aio_storage_context(reactor& r)
+aio_storage_context::aio_storage_context(reactor& r, aio_context_destroyer& destroyer)
     : _r(r)
+    , _destroyer(destroyer)
     , _io_context(0)
     , _aio_thread_pool(std::make_unique<thread_pool>(seastar::format("aio-syscall-{}", r._id), r._notify_eventfd)) {
     static_assert(max_aio >= reactor::max_queues * reactor::max_queues,
@@ -151,7 +152,7 @@ aio_storage_context::aio_storage_context(reactor& r)
 aio_storage_context::~aio_storage_context() {
     // Join the syscall thread before destroying the aio context it submits against.
     _aio_thread_pool.reset();
-    internal::io_destroy(_io_context);
+    _destroyer.add(_io_context);
 }
 
 void aio_storage_context::reap_pending_retries() {
@@ -428,8 +429,9 @@ bool aio_storage_context::can_sleep() const {
     return executing == 0 || _r._aio_eventfd;
 }
 
-aio_general_context::aio_general_context(size_t nr)
-        : iocbs(new iocb*[nr])
+aio_general_context::aio_general_context(size_t nr, aio_context_destroyer& destroyer)
+        : destroyer(destroyer)
+        , iocbs(new iocb*[nr])
         , last(iocbs.get())
         , end(iocbs.get() + nr)
 {
@@ -437,7 +439,49 @@ aio_general_context::aio_general_context(size_t nr)
 }
 
 aio_general_context::~aio_general_context() {
-    io_destroy(io_context);
+    destroyer.add(io_context);
+}
+
+// Starts a thread that destroys an AIO context. The thread blocks all
+// signals, because the reactor's signal handlers must run on reactor threads.
+static std::jthread start_io_destroy_thread(aio_context_t io_context) {
+    sigset_t all, old;
+    sigfillset(&all);
+    ::pthread_sigmask(SIG_BLOCK, &all, &old);
+    auto restore = defer([&] () noexcept { ::pthread_sigmask(SIG_SETMASK, &old, nullptr); });
+    return std::jthread([io_context] { io_destroy(io_context); });
+}
+
+void aio_context_destroyer::add(aio_context_t io_context) noexcept {
+    try {
+        _contexts.push_back(io_context);
+    } catch (...) {
+        io_destroy(io_context);
+    }
+}
+
+aio_context_destroyer::~aio_context_destroyer() {
+    std::vector<std::jthread> threads;
+    try {
+        threads.reserve(_contexts.size());
+    } catch (...) {
+        for (auto io_context : _contexts) {
+            io_destroy(io_context);
+        }
+        return;
+    }
+    // Destroy the first context on this thread, and each of the others on a
+    // thread of its own. The threads are joined when "threads" is destroyed.
+    for (size_t i = 1; i < _contexts.size(); ++i) {
+        try {
+            threads.push_back(start_io_destroy_thread(_contexts[i]));
+        } catch (...) {
+            io_destroy(_contexts[i]);
+        }
+    }
+    if (!_contexts.empty()) {
+        io_destroy(_contexts.front());
+    }
 }
 
 void aio_general_context::queue(linux_abi::iocb* iocb) {
@@ -519,8 +563,9 @@ smp_wakeup_aio_completion::complete_with(ssize_t ret) {
     completion_with_iocb::completed();
 }
 
-preempt_io_context::preempt_io_context(reactor& r, file_desc& task_quota, file_desc& hrtimer)
+preempt_io_context::preempt_io_context(reactor& r, aio_context_destroyer& destroyer, file_desc& task_quota, file_desc& hrtimer)
     : _r(r)
+    , _context(2, destroyer)
     , _task_quota_aio_completion(task_quota)
     , _hrtimer_aio_completion(r, hrtimer)
 {}
@@ -624,9 +669,9 @@ reactor_backend_aio::reactor_backend_aio(reactor& r)
     : reactor_backend(uses_blocking_io::no, supports_aio_fdatasync::yes)
     , _r(r)
     , _hrtimer_timerfd(make_timerfd())
-    , _storage_context(_r)
-    , _preempting_io(_r, _r._task_quota_timer, _hrtimer_timerfd)
-    , _polling_io(_r._cfg.max_networking_aio_io_control_blocks)
+    , _storage_context(_r, _aio_context_destroyer)
+    , _preempting_io(_r, _aio_context_destroyer, _r._task_quota_timer, _hrtimer_timerfd)
+    , _polling_io(_r._cfg.max_networking_aio_io_control_blocks, _aio_context_destroyer)
     , _hrtimer_poll_completion(_r, _hrtimer_timerfd)
     , _smp_wakeup_aio_completion(_r._notify_eventfd)
 {
@@ -837,7 +882,7 @@ reactor_backend_epoll::reactor_backend_epoll(reactor& r)
         , _steady_clock_timer_reactor_thread(file_desc::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK|TFD_CLOEXEC))
         , _steady_clock_timer_timer_thread(file_desc::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK|TFD_CLOEXEC))
         , _epollfd(file_desc::epoll_create(EPOLL_CLOEXEC))
-        , _storage_context(_r) {
+        , _storage_context(_r, _aio_context_destroyer) {
     ::epoll_event event;
     event.events = EPOLLIN;
     event.data.ptr = nullptr;
@@ -1434,6 +1479,8 @@ private:
     bool _did_work_while_getting_sqe = false;
     bool _has_pending_submissions = false;
     file_desc _hrtimer_timerfd;
+    // Declared before the AIO contexts, to destroy them after their destructors run.
+    aio_context_destroyer _aio_context_destroyer;
     preempt_io_context _preempt_io_context;
 
     class uring_pollable_fd_state : public pollable_fd_state {
@@ -1735,7 +1782,7 @@ public:
             , _r(r)
             , _uring(uring)
             , _hrtimer_timerfd(make_timerfd())
-            , _preempt_io_context(_r, _r._task_quota_timer, _hrtimer_timerfd)
+            , _preempt_io_context(_r, _aio_context_destroyer, _r._task_quota_timer, _hrtimer_timerfd)
             , _hrtimer_completion(_r, _hrtimer_timerfd)
             , _smp_wakeup_completion(_r._notify_eventfd) {
         // Protect against spurious wakeups - if we get notified that the timer has
