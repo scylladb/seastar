@@ -2605,7 +2605,15 @@ static bool detect_aio_poll() {
     auto fd = file_desc::eventfd(0, 0);
     aio_context_t ioc{};
     setup_aio_context(1, &ioc);
-    auto cleanup = defer([&] () noexcept { io_destroy(ioc); });
+    // io_destroy() takes 15-20 ms (see aio_context_destroyer), and nothing
+    // needs to wait for it, so leave it to a thread of its own.
+    auto cleanup = defer([&] () noexcept {
+        try {
+            start_io_destroy_thread(ioc).detach();
+        } catch (...) {
+            io_destroy(ioc);
+        }
+    });
     linux_abi::iocb iocb = internal::make_poll_iocb(fd.get(), POLLIN|POLLOUT);
     linux_abi::iocb* a[1] = { &iocb };
     auto r = io_submit(ioc, 1, a);
