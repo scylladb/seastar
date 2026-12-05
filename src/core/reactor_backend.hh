@@ -68,19 +68,25 @@ class thread_pool;
 // no work left. A backend that destroyed its contexts one after another
 // would add these waits up, which slows down the exit of every application,
 // and matters for short-lived ones such as tests. So the contexts hand
-// themselves to this class when destroyed, and its destructor destroys all
-// of them at once, each on a thread of its own. The backend must declare it
-// before its contexts, so that it is destroyed after them.
+// themselves to this class, and start() destroys all of them at once, each
+// on a thread of its own, without waiting for them. The destructor destroys
+// the contexts which start() didn't, and waits for all the threads. The
+// backend must declare it before its contexts, so that it is destroyed
+// after them.
 class aio_context_destroyer {
     std::vector<internal::linux_abi::aio_context_t> _contexts;
+    std::vector<std::jthread> _threads;
+    void start_threads(size_t first) noexcept;
 public:
     aio_context_destroyer() = default;
     aio_context_destroyer(const aio_context_destroyer&) = delete;
     aio_context_destroyer& operator=(const aio_context_destroyer&) = delete;
     ~aio_context_destroyer();
-    // Destroys the context when this object is destroyed, or right away if
-    // the context cannot be added.
+    // Destroys the context in start() or in the destructor, or right away
+    // if the context cannot be added.
     void add(internal::linux_abi::aio_context_t io_context) noexcept;
+    // Starts destroying the contexts added so far.
+    void start() noexcept;
 };
 
 // FIXME: merge it with storage context below. At this point the
@@ -88,6 +94,8 @@ public:
 struct aio_general_context {
     aio_general_context(size_t nr, aio_context_destroyer& destroyer);
     ~aio_general_context();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
     aio_context_destroyer& destroyer;
     internal::linux_abi::aio_context_t io_context{};
     std::unique_ptr<internal::linux_abi::iocb*[]> iocbs;
@@ -147,6 +155,8 @@ class aio_storage_context {
 public:
     aio_storage_context(reactor& r, aio_context_destroyer& destroyer);
     ~aio_storage_context();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
 
     bool reap_completions();
     bool submit_work();
@@ -209,6 +219,8 @@ class preempt_io_context {
 public:
     preempt_io_context(reactor& r, aio_context_destroyer& destroyer, file_desc& task_quota, file_desc& hrtimer);
     bool service_preempting_io();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
 
     size_t flush() {
         return _context.flush();
@@ -289,6 +301,10 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) = 0;
     virtual void start_tick() = 0;
     virtual void stop_tick() = 0;
+    // Called on the reactor's thread when its event loop has ended. The
+    // backend starts destroying its AIO contexts (see aio_context_destroyer),
+    // and must not use them afterwards. Its destructor waits for them.
+    virtual void start_destroying_aio_contexts() noexcept = 0;
     virtual void arm_highres_timer(const ::itimerspec& ts) = 0;
     virtual void reset_preemption_monitor() = 0;
     virtual void request_preemption() = 0;
@@ -370,6 +386,7 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) override;
     virtual void start_tick() override;
     virtual void stop_tick() override;
+    virtual void start_destroying_aio_contexts() noexcept override;
     virtual void arm_highres_timer(const ::itimerspec& ts) override;
     virtual void reset_preemption_monitor() override;
     virtual void request_preemption() override;
@@ -426,6 +443,7 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) override;
     virtual void start_tick() override;
     virtual void stop_tick() override;
+    virtual void start_destroying_aio_contexts() noexcept override;
     virtual void arm_highres_timer(const ::itimerspec& its) override;
     virtual void reset_preemption_monitor() override;
     virtual void request_preemption() override;

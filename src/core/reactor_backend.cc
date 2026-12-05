@@ -150,9 +150,15 @@ aio_storage_context::aio_storage_context(reactor& r, aio_context_destroyer& dest
 }
 
 aio_storage_context::~aio_storage_context() {
+    destroy();
+}
+
+void aio_storage_context::destroy() noexcept {
     // Join the syscall thread before destroying the aio context it submits against.
     _aio_thread_pool.reset();
-    _destroyer.add(_io_context);
+    if (_io_context) {
+        _destroyer.add(std::exchange(_io_context, 0));
+    }
 }
 
 void aio_storage_context::reap_pending_retries() {
@@ -439,7 +445,13 @@ aio_general_context::aio_general_context(size_t nr, aio_context_destroyer& destr
 }
 
 aio_general_context::~aio_general_context() {
-    destroyer.add(io_context);
+    destroy();
+}
+
+void aio_general_context::destroy() noexcept {
+    if (io_context) {
+        destroyer.add(std::exchange(io_context, 0));
+    }
 }
 
 // Starts a thread that destroys an AIO context. The thread blocks all
@@ -460,25 +472,40 @@ void aio_context_destroyer::add(aio_context_t io_context) noexcept {
     }
 }
 
-aio_context_destroyer::~aio_context_destroyer() {
-    std::vector<std::jthread> threads;
-    try {
-        threads.reserve(_contexts.size());
-    } catch (...) {
-        for (auto io_context : _contexts) {
-            io_destroy(io_context);
-        }
+// Starts destroying the contexts from _contexts[first] on, each on a thread
+// of its own, and removes them from _contexts.
+void aio_context_destroyer::start_threads(size_t first) noexcept {
+    if (_contexts.size() <= first) {
         return;
     }
-    // Destroy the first context on this thread, and each of the others on a
-    // thread of its own. The threads are joined when "threads" is destroyed.
-    for (size_t i = 1; i < _contexts.size(); ++i) {
+    try {
+        _threads.reserve(_threads.size() + _contexts.size() - first);
+    } catch (...) {
+        for (size_t i = first; i < _contexts.size(); ++i) {
+            io_destroy(_contexts[i]);
+        }
+        _contexts.resize(first);
+        return;
+    }
+    for (size_t i = first; i < _contexts.size(); ++i) {
         try {
-            threads.push_back(start_io_destroy_thread(_contexts[i]));
+            _threads.push_back(start_io_destroy_thread(_contexts[i]));
         } catch (...) {
             io_destroy(_contexts[i]);
         }
     }
+    _contexts.resize(first);
+}
+
+void aio_context_destroyer::start() noexcept {
+    start_threads(0);
+}
+
+aio_context_destroyer::~aio_context_destroyer() {
+    // Destroy the first context which start() didn't on this thread, and
+    // each of the others on a thread of its own. All the threads are joined
+    // when _threads is destroyed.
+    start_threads(1);
     if (!_contexts.empty()) {
         io_destroy(_contexts.front());
     }
@@ -581,7 +608,21 @@ void preempt_io_context::stop_tick() {
     set_need_preempt_var(&_r._preemption_monitor);
 }
 
+void preempt_io_context::destroy() noexcept {
+    // start_tick() makes need_preempt() read the context's ring, which
+    // io_destroy() unmaps.
+    stop_tick();
+    _context.destroy();
+}
+
 void preempt_io_context::request_preemption() {
+    if (!_context.io_context) {
+        // destroy() was called, but a task may still be added - say, by the
+        // reclaim hook, when memory is short. need_preempt() now reads the
+        // reactor's preemption monitor (see stop_tick()), so set it.
+        _r._preemption_monitor.head.store(1, std::memory_order_relaxed);
+        return;
+    }
     ::itimerspec expired = {};
     expired.it_value.tv_nsec = 1;
     // will trigger immediately, triggering the preemption monitor
@@ -854,6 +895,13 @@ void reactor_backend_aio::stop_tick() {
     _preempting_io.stop_tick();
 }
 
+void reactor_backend_aio::start_destroying_aio_contexts() noexcept {
+    _storage_context.destroy();
+    _preempting_io.destroy();
+    _polling_io.destroy();
+    _aio_context_destroyer.start();
+}
+
 void reactor_backend_aio::arm_highres_timer(const ::itimerspec& its) {
     _hrtimer_timerfd.timerfd_settime(TFD_TIMER_ABSTIME, its);
 }
@@ -967,6 +1015,11 @@ void reactor_backend_epoll::stop_tick() {
     _dying.store(true, std::memory_order_relaxed);
     _r._task_quota_timer.timerfd_settime(0, seastar::posix::to_relative_itimerspec(1ns, 1ms)); // Make the timer fire soon
     _task_quota_timer_thread.join();
+}
+
+void reactor_backend_epoll::start_destroying_aio_contexts() noexcept {
+    _storage_context.destroy();
+    _aio_context_destroyer.start();
 }
 
 void reactor_backend_epoll::arm_highres_timer(const ::itimerspec& its) {
@@ -1855,6 +1908,10 @@ public:
     }
     virtual void start_tick() override {
         _preempt_io_context.start_tick();
+    }
+    virtual void start_destroying_aio_contexts() noexcept override {
+        _preempt_io_context.destroy();
+        _aio_context_destroyer.start();
     }
     virtual void stop_tick() override {
         _preempt_io_context.stop_tick();
