@@ -20,6 +20,11 @@ namespace seastar {
 
 namespace rpc {
 
+// A stopping connection fails its queued messages in batches of this size, and yields after
+// each batch. Each failed message schedules a task, so the task queue of the current scheduling
+// group stays a few thousand tasks long, far under a large allocation.
+static constexpr size_t stop_batch_size = 1024;
+
 void logger::operator()(const client_info& info, id_type msg_id, const sstring& str) const {
     log(fmt::format("client {} msg_id {}:  {}", info.addr, msg_id, str));
 }
@@ -277,6 +282,7 @@ future<> connection::stop_send_loop(std::exception_ptr ex) {
     if (ex == nullptr) {
         ex = std::make_exception_ptr(closed_error());
     }
+    size_t withdrawn = 0;
     while (!_outgoing_queue.empty()) {
         auto it = std::prev(_outgoing_queue.end());
         // Cancel all but front entry normally. The front entry is sitting in the
@@ -286,6 +292,9 @@ future<> connection::stop_send_loop(std::exception_ptr ex) {
         // the _outgoing_queue_ready, so do it here
         if (it != _outgoing_queue.begin()) {
             withdraw(it, ex);
+            if (++withdrawn % stop_batch_size == 0) {
+                co_await yield();
+            }
         } else {
             if (_negotiated) {
                 it->done.set_exception(ex);
@@ -296,7 +305,7 @@ future<> connection::stop_send_loop(std::exception_ptr ex) {
     if (_negotiated) {
         _negotiated->set_exception(ex);
     }
-    return when_all(std::move(_outgoing_queue_ready), std::move(_sink_closed_future)).then([this] (std::tuple<future<>, future<bool>> res){
+    co_await when_all(std::move(_outgoing_queue_ready), std::move(_sink_closed_future)).then([this] (std::tuple<future<>, future<bool>> res){
         // _outgoing_queue_ready might be exceptional if queue drain or
         // _negotiated abortion set it such
         std::get<0>(res).ignore_ready_future();
@@ -1140,7 +1149,13 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
     _error = true;
     future<> f = co_await coroutine::as_future(stop_send_loop(ep));
     f.ignore_ready_future();
-    _outstanding.clear();
+    // A timer or a cancellation can erase other entries during a yield, so take begin() each time.
+    for (size_t erased = 0; !_outstanding.empty();) {
+        _outstanding.erase(_outstanding.begin());
+        if (++erased % stop_batch_size == 0) {
+            co_await yield();
+        }
+    }
     if (is_stream()) {
         deregister_this_stream();
     } else {

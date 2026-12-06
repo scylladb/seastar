@@ -38,6 +38,7 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/internal/api-level.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/core/memory.hh>
 #include <seastar/core/metrics_api.hh>
 #include <seastar/util/assert.hh>
 #include <seastar/util/defer.hh>
@@ -444,6 +445,50 @@ SEASTAR_TEST_CASE(test_rpc_connect_abort) {
             f(c1).get();
             BOOST_REQUIRE(false);
         } catch (...) {}
+    });
+}
+
+// Stopping a client with a long outgoing queue fails every queued call, and the
+// withdrawn calls do not grow the task queue to a large allocation.
+SEASTAR_TEST_CASE(test_rpc_stop_with_long_outgoing_queue) {
+    rpc_test_config cfg;
+    rpc_loopback_error_injector::config ecfg;
+    ecfg.connect_kind = loopback_error_injector::error::abort;
+    cfg.inject_error = ecfg;
+    return rpc_test_env<>::do_with_thread(cfg, [] (rpc_test_env<>& env) {
+        // A new scheduling group has its own task queue, which is still small.
+        auto sg = create_scheduling_group("rpc_stop", 100).get();
+        auto sg_kill = defer([&] () noexcept { destroy_scheduling_group(sg).get(); });
+        env.register_handler(1, [] { return make_ready_future<>(); }).get();
+        auto call = env.proto().make_client<void ()>(1);
+        constexpr size_t nr_calls = 20000;
+        size_t failed = 0;
+        std::vector<future<>> futs;
+        futs.reserve(nr_calls);
+        std::optional<test_rpc_proto::client> c1;
+        // The connect never completes, so every call stays in the outgoing queue.
+        // Each call has a continuation, as a caller that waits for the reply has.
+        with_scheduling_group(sg, [&] {
+            c1.emplace(env.proto(), rpc::client_options{}, env.make_socket(), ipv4_addr());
+            for (size_t i = 0; i < nr_calls; i++) {
+                futs.push_back(call(*c1).then_wrapped([&failed] (future<> f) {
+                    failed += f.failed();
+                    f.ignore_ready_future();
+                }));
+            }
+        }).get();
+        auto large_allocs = memory::stats().large_allocations();
+        {
+            // 32768 task queue slots take 256 KiB. Only the seastar allocator counts
+            // large allocations, so the check below has no effect with the system allocator.
+            memory::scoped_large_allocation_warning_threshold threshold(200 * 1024);
+            c1->stop().get();
+            for (auto& f : futs) {
+                f.get();
+            }
+        }
+        BOOST_REQUIRE_EQUAL(failed, nr_calls);
+        BOOST_REQUIRE_EQUAL(memory::stats().large_allocations(), large_allocs);
     });
 }
 
