@@ -87,6 +87,14 @@ class TestJson2Code(unittest.TestCase):
         self.assertEqual(response['array_var'], expected)
         self.assertEqual(response['chunked_array_var'], expected)
 
+    def test_chunked_string(self):
+        response = self._do_query('x', 'x', 'VAL2')
+        # Keep in sync with rest_api_httpd.cc. The value is larger
+        # than 128 KB and has a quote, a backslash and control characters.
+        expected = 'a"b\\c\x01d\ne' * 16384
+
+        self.assertEqual(response['chunked_string_var'], expected)
+
     def _do_query(self, var1: str, var2: str, query_enum: str):
         def query(streaming: bool = False):
             params = urllib.parse.urlencode({

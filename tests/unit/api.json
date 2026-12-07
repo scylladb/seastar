@@ -97,6 +97,10 @@
         },
         "integer_var": {
           "type": "integer"
+        },
+        "chunked_string_var": {
+          "type": "chunked_string",
+          "description": "Demonstrate a large string that is written in pieces"
         }
       }
     }

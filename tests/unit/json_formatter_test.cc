@@ -240,3 +240,34 @@ SEASTAR_THREAD_TEST_CASE(formatter_write_strings) {
         json::formatter::write(out, sc).get();
     });
 }
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_string) {
+    // The pattern has 9 bytes, so the piece and fragment boundaries
+    // fall at every offset of the pattern, also next to each escape.
+    using namespace std::string_literals;
+    const auto pattern = "a\"b\\c\x01" "d\ne"s;
+    std::string whole;
+    for (int i = 0; i < 16384; ++i) {
+        whole += pattern;
+    }
+    BOOST_REQUIRE_GT(whole.size(), size_t(128 * 1024));
+
+    chunked_string::fragments_type fragments;
+    fragments.emplace_back();
+    for (size_t pos = 0; pos < whole.size(); pos += 20000) {
+        auto fragment = std::string_view(whole).substr(pos, 20000);
+        fragments.emplace_back(fragment.data(), fragment.size());
+    }
+    const chunked_string str(std::move(fragments));
+    const sstring expected = formatter::to_json(std::string_view(whole));
+
+    BOOST_CHECK_EQUAL(expected, formatter::to_json(str));
+    formatter_check_expected(expected, [&str] (auto& out) {
+        formatter::write(out, str).get();
+    });
+
+    BOOST_CHECK_EQUAL("\"\"", formatter::to_json(chunked_string()));
+    formatter_check_expected("\"\"", [] (auto& out) {
+        formatter::write(out, chunked_string()).get();
+    });
+}

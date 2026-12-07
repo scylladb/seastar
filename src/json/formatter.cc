@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string_view>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/json/json_elements.hh>
 
@@ -62,14 +63,8 @@ static bool needs_escaping(const string_view& str) {
     });
 }
 
-static sstring string_view_to_json(const string_view& str) {
-    if (!needs_escaping(str)) {
-        return seastar::format("\"{}\"", str);
-    }
-
-    ostringstream oss;
+static void escape_to(ostream& oss, string_view str) {
     oss << std::hex << std::uppercase << std::setfill('0');
-    oss.put('"');
     for (char c : str) {
         switch (c) {
         case '"':
@@ -102,8 +97,58 @@ static sstring string_view_to_json(const string_view& str) {
             break;
         }
     }
+}
+
+static sstring string_view_to_json(const string_view& str) {
+    if (!needs_escaping(str)) {
+        return seastar::format("\"{}\"", str);
+    }
+
+    ostringstream oss;
+    oss.put('"');
+    escape_to(oss, str);
     oss.put('"');
     return oss.str();
+}
+
+// An escaped piece is at most 6 times larger, because of the \u00XX form.
+static constexpr size_t chunked_string_piece_size = 8192;
+
+static future<> write_fragments(output_stream<char>& s, lw_shared_ptr<const chunked_string::fragments_type> fragments) {
+    co_await s.write("\"");
+    if (fragments) {
+        for (const auto& fragment : *fragments) {
+            string_view rest(fragment.get(), fragment.size());
+            while (!rest.empty()) {
+                auto piece = rest.substr(0, chunked_string_piece_size);
+                rest.remove_prefix(piece.size());
+                if (!needs_escaping(piece)) {
+                    co_await s.write(piece.data(), piece.size());
+                } else {
+                    ostringstream oss;
+                    escape_to(oss, piece);
+                    co_await s.write(oss.str());
+                }
+            }
+        }
+    }
+    co_await s.write("\"");
+}
+
+std::string chunked_string::to_json() const {
+    ostringstream oss;
+    oss.put('"');
+    if (_fragments) {
+        for (const auto& fragment : *_fragments) {
+            escape_to(oss, string_view(fragment.get(), fragment.size()));
+        }
+    }
+    oss.put('"');
+    return oss.str();
+}
+
+future<> chunked_string::write(output_stream<char>& s) const {
+    return write_fragments(s, _fragments);
 }
 
 sstring formatter::to_json(std::string_view str) {

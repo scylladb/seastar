@@ -28,7 +28,9 @@
 #include <seastar/core/do_with.hh>
 #include <seastar/core/iostream.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/temporary_buffer.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/http/types.hh>
 
@@ -237,6 +239,59 @@ public:
     virtual future<> write(output_stream<char>& s) const {
         return s.write(to_json());
     }
+};
+
+/**
+ * A JSON string value held as a list of fragments.
+ *
+ * Use it for a string that is too large for one contiguous buffer.
+ * On the wire it is one JSON string. write() escapes the fragments in
+ * pieces of a bounded size, so it allocates no buffer in proportion to
+ * the whole string. to_json() returns the whole string and is linear in
+ * its size.
+ *
+ * The fragments are shared, not copied: a copy of a chunked_string
+ * refers to the same fragments. A fragment can refer to memory of the
+ * caller through the deleter of its temporary_buffer. The memory must
+ * stay valid and unchanged while a chunked_string refers to it.
+ *
+ * A chunked_string is not thread safe. Use it only on the shard that
+ * made it. A default-constructed chunked_string is the empty string.
+ *
+ * In a json2code model, the type "chunked_string" maps to this type.
+ */
+class chunked_string : public jsonable {
+public:
+    using fragment_type = temporary_buffer<char>;
+    using fragments_type = chunked_fifo<fragment_type>;
+
+    chunked_string() = default;
+
+    /**
+     * Make a string from a list of fragments.
+     * @param fragments the fragments, in order. An empty fragment is allowed.
+     */
+    explicit chunked_string(fragments_type fragments)
+        : _fragments(make_lw_shared<fragments_type>(std::move(fragments))) {
+    }
+
+    /**
+     * @return the escaped string in quotes, as one contiguous string.
+     */
+    virtual std::string to_json() const override;
+
+    /**
+     * Write the escaped string in quotes to the stream.
+     * The returned future owns a reference to the fragments, so this
+     * object does not have to outlive it.
+     * @param s the stream to write to
+     * @return a future that resolves when the string is written, or
+     * fails with the error of the stream.
+     */
+    virtual future<> write(output_stream<char>& s) const override;
+
+private:
+    lw_shared_ptr<const fragments_type> _fragments;
 };
 
 /**

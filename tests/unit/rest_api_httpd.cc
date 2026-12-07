@@ -55,6 +55,18 @@ void set_routes(routes& r) {
         obj.array_var = vec123;
         obj.chunked_array_var = vec123;
 
+        // Keep in sync with test_chunked_string in json2code_test.py.
+        std::string value;
+        for (int i = 0; i < 16384; ++i) {
+            value += "a\"b\\c\x01" "d\ne";
+        }
+        json::chunked_string::fragments_type fragments;
+        for (size_t pos = 0; pos < value.size(); pos += 20000) {
+            auto fragment = std::string_view(value).substr(pos, 20000);
+            fragments.emplace_back(fragment.data(), fragment.size());
+        }
+        obj.chunked_string_var = json::chunked_string(std::move(fragments));
+
         auto use_streaming = req.get_query_param("use_streaming");
 
         if (use_streaming != "false" && use_streaming != "true") {
