@@ -20,7 +20,9 @@
  */
 
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <mutex>
@@ -261,8 +263,8 @@ public:
     uint32_t shares() const noexcept { return _shares; }
     // What the entity asks for, on the given stream, when tokens are split
     // between siblings and, summed up the tree, what the shard asks the
-    // disk for. For now it's just the configured shares, on every stream.
-    uint32_t demand(unsigned) const noexcept { return _shares; }
+    // disk for.  Never more than the configured shares.
+    virtual uint32_t demand(unsigned si) const noexcept = 0;
     priority_entity* parent() const noexcept { return _parent; }
 
     bool plugged_self() const noexcept { return _plugged; }
@@ -422,28 +424,65 @@ struct io_queue::priority_class_group_data final : public io_queue::priority_ent
         }
     }
 
+    // The group asks for what its active children ask for, but not for
+    // more than its own shares
+    uint32_t demand(unsigned si) const noexcept override {
+        return std::min(_shares, _streams[si].active_children_demand);
+    }
+
+    // The parent holds this group's demand as last told, so any change in
+    // it must be reported, and the group must be counted in the parent
+    // with the demand it has at that moment, hence the ordering below
     void child_started_dispatching(priority_entity& child) noexcept override {
-        if (_active_children == 0 && _plugged) {
-            _parent->child_started_dispatching(*this);
-        }
-        _active_children++;
+        uint32_t old_demand[2];
         for (unsigned si = 0; si < _streams.size(); si++) {
+            old_demand[si] = demand(si);
             _streams[si].active_children_demand += child.demand(si);
         }
+        if (_active_children++ == 0) {
+            if (_plugged) {
+                _parent->child_started_dispatching(*this);
+            }
+            return;
+        }
+        report_demand_changes(old_demand);
     }
 
     void child_stopped_dispatching(priority_entity& child) noexcept override {
+        if (--_active_children == 0) {
+            if (_plugged) {
+                _parent->child_stopped_dispatching(*this);
+            }
+            for (unsigned si = 0; si < _streams.size(); si++) {
+                _streams[si].active_children_demand -= child.demand(si);
+            }
+            return;
+        }
+        uint32_t old_demand[2];
         for (unsigned si = 0; si < _streams.size(); si++) {
+            old_demand[si] = demand(si);
             _streams[si].active_children_demand -= child.demand(si);
         }
-        _active_children--;
-        if (_active_children == 0 && _plugged) {
-            _parent->child_stopped_dispatching(*this);
+        report_demand_changes(old_demand);
+    }
+
+    void child_demand_changed(priority_entity& child, unsigned si, uint32_t old_child_demand) noexcept override {
+        auto old_demand = demand(si);
+        _streams[si].active_children_demand = _streams[si].active_children_demand - old_child_demand + child.demand(si);
+        if (_plugged && demand(si) != old_demand) {
+            _parent->child_demand_changed(*this, si, old_demand);
         }
     }
 
-    void child_demand_changed(priority_entity& child, unsigned si, uint32_t old_demand) noexcept override {
-        _streams[si].active_children_demand = _streams[si].active_children_demand - old_demand + child.demand(si);
+    void report_demand_changes(const uint32_t* old_demand) noexcept {
+        if (!_plugged) {
+            return;
+        }
+        for (unsigned si = 0; si < _streams.size(); si++) {
+            if (demand(si) != old_demand[si]) {
+                _parent->child_demand_changed(*this, si, old_demand[si]);
+            }
+        }
     }
 
     bool is_dispatchable() const noexcept override { return _active_children > 0 && _plugged; }
@@ -570,6 +609,8 @@ class io_queue::priority_class_data final : public io_queue::priority_entity {
         queued_io_request::list_t queue;
         // Their total capacity, i.e. the backlog in tokens
         capacity_t queued = 0;
+        // What the class asks for on this stream, see update_demand()
+        uint32_t demand = 1;
         // Running total of capacity consumed by this class when its requests
         // succeed at try_consume() in the dispatch pass.  Exposed via the
         // "consumption" metric.
@@ -587,6 +628,11 @@ class io_queue::priority_class_data final : public io_queue::priority_entity {
 
     void activate() noexcept {
         _activations++;
+        // Ask for the full share until the next poll works out the demand
+        // from the backlog, see update_demand()
+        for (auto& cs : _class_streams) {
+            cs.demand = _shares;
+        }
         if (_plugged) {
             start_dispatching();
         }
@@ -640,6 +686,30 @@ public:
     }
 
     bool is_active() const noexcept { return _nr_queued.value() > 0; }
+
+    uint32_t demand(unsigned si) const noexcept override {
+        return std::min(_shares, _class_streams[si].demand);
+    }
+
+    // Ask for as many units of demand as buy the backlog on the stream,
+    // what's queued minus what's already in the pouch, at the given rate
+    // of tokens per unit for this poll, but at least one and never more
+    // than the configured shares. An unknown rate means nobody competes
+    // for the disk, so just ask for the full share.
+    void update_demand(unsigned si, double tokens_per_unit) noexcept {
+        auto& cs = _class_streams[si];
+        uint32_t want = _shares;
+        if (tokens_per_unit > 0) {
+            auto have = _streams[si].pouch.available();
+            auto need = cs.queued > have ? cs.queued - have : 0;
+            want = std::clamp(std::ceil(double(need) / tokens_per_unit), 1.0, double(_shares));
+        }
+        auto old_demand = demand(si);
+        cs.demand = want;
+        if (demand(si) != old_demand && is_dispatchable()) {
+            _parent->child_demand_changed(*this, si, old_demand);
+        }
+    }
     bool is_dispatchable() const noexcept override { return is_active() && _plugged; }
     unsigned pc_id() const noexcept { return internal::scheduling_group_index(_sg); }
 
@@ -755,27 +825,66 @@ public:
 // last child goes idle.
 struct io_queue::dispatch_root final : public io_queue::priority_entity {
     boost::container::static_vector<io_throttler::consumer, 2> _consumers;
+    // The demand each consumer was last told, see publish()
+    boost::container::static_vector<capacity_t, 2> _published;
+    // Tokens one unit of demand buys on each stream this poll, see
+    // update_exchange_rate()
+    boost::container::static_vector<double, 2> _tokens_per_unit;
+    io_queue::clock_type::time_point _last_poll;
 
     dispatch_root(boost::container::static_vector<stream, 2>& streams)
         : priority_entity(nullptr, 1, streams)
+        , _last_poll(io_queue::clock_type::now())
     {
         for (auto& st : streams) {
             _consumers.emplace_back(st.publisher, capacity_t(0));
+            _published.emplace_back(0);
+            _tokens_per_unit.emplace_back(0);
         }
+    }
+
+    // Classes size their demand in tokens, the bucket splits tokens by
+    // demand units, so they need to know what a unit is worth this poll:
+    // what the disk generates over the poll interval divided by the demand
+    // of everybody, this shard included, as the bucket knew it last.
+    void update_exchange_rate(io_queue::clock_type::time_point now, boost::container::static_vector<stream, 2>& streams) noexcept {
+        for (unsigned si = 0; si < streams.size(); si++) {
+            auto& tb = streams[si].out.token_bucket();
+            auto generated = tb.accumulated_in(now - _last_poll);
+            auto total = tb.total_demand();
+            _tokens_per_unit[si] = total > 0 ? double(generated) / total : 0;
+        }
+        _last_poll = now;
+    }
+
+    double tokens_per_unit(unsigned si) const noexcept { return _tokens_per_unit[si]; }
+
+    // The shard's demand on a stream, as published to the global bucket,
+    // is the sum of its active classes' demand on that stream. It moves
+    // a little on almost every poll, so the bucket isn't told about
+    // changes below 1/8 of what it was told last, unless forced.
+    void publish(unsigned si, bool force) noexcept {
+        auto d = capacity_t(_streams[si].active_children_demand);
+        auto& p = _published[si];
+        auto diff = d > p ? d - p : p - d;
+        if (!force && diff * 8 <= p) {
+            return;
+        }
+        _consumers[si].update_demand(d);
+        p = d;
     }
 
     void plug() noexcept override {}
     void unplug() noexcept override {}
+    // Nobody is above the root to ask
+    uint32_t demand(unsigned) const noexcept override { abort(); }
 
-    // The shard's demand on a stream, as published to the global bucket,
-    // is the sum of its active classes' demand on that stream
     void child_started_dispatching(priority_entity& child) noexcept override {
         bool was_idle = (_active_children == 0);
         _active_children++;
         for (unsigned si = 0; si < _streams.size(); si++) {
-            auto& st = _streams[si];
-            st.active_children_demand += child.demand(si);
-            _consumers[si].update_demand(capacity_t(st.active_children_demand));
+            _streams[si].active_children_demand += child.demand(si);
+            publish(si, was_idle);
             if (was_idle) {
                 _consumers[si].activate();
             }
@@ -785,12 +894,12 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
     void child_stopped_dispatching(priority_entity& child) noexcept override {
         _active_children--;
         for (unsigned si = 0; si < _streams.size(); si++) {
-            auto& st = _streams[si];
-            st.active_children_demand -= child.demand(si);
+            _streams[si].active_children_demand -= child.demand(si);
             if (_active_children == 0) {
                 _consumers[si].deactivate();
+                _published[si] = 0;
             } else {
-                _consumers[si].update_demand(capacity_t(st.active_children_demand));
+                publish(si, false);
             }
         }
     }
@@ -798,7 +907,7 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
     void child_demand_changed(priority_entity& child, unsigned si, uint32_t old_demand) noexcept override {
         auto& st = _streams[si];
         st.active_children_demand = st.active_children_demand - old_demand + child.demand(si);
-        _consumers[si].update_demand(capacity_t(st.active_children_demand));
+        publish(si, false);
     }
 
     // Pull tokens from the global bucket into the root's pouches.
@@ -1529,10 +1638,21 @@ void io_queue::poll_io_queue() {
 
     auto now = clock_type::now();
 
-    // Phase 1: replenish global bucket, flush pending share updates, pull
-    // tokens into root, redistribute down the tree.
+    // Phase 1: replenish global bucket, work out what the classes ask for
+    // this poll, flush the resulting demand updates, pull tokens into root,
+    // redistribute down the tree.
     for (auto& st : _streams) {
         st.out.replenish_capacity(now);
+    }
+    _root->update_exchange_rate(now, _streams);
+    for (auto& pc : _priority_classes) {
+        if (pc && pc->is_dispatchable()) {
+            for (unsigned si = 0; si < _streams.size(); si++) {
+                pc->update_demand(si, _root->tokens_per_unit(si));
+            }
+        }
+    }
+    for (auto& st : _streams) {
         st.publisher.flush();
     }
     _root->refill();
@@ -1668,6 +1788,9 @@ io_queue::stream::stream(io_throttler& t, sstring label) noexcept
 std::vector<seastar::metrics::impl::metric_definition_impl> io_queue::stream::metrics(const priority_class_data& pc, stream_id si) {
     namespace sm = seastar::metrics;
     return std::vector<sm::impl::metric_definition_impl>({
+            sm::make_gauge("demand",
+                    [&pc, si] { return pc.demand(si); },
+                    sm::description("What the class asks the disk for on this stream, in share units")),
             sm::make_counter("consumption",
                     [&pc, si] { return io_throttler::capacity_tokens(pc.consumption(si)); },
                     sm::description("Accumulated disk capacity units consumed by this class; an increment per-second rate indicates full utilization")),

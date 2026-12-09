@@ -302,6 +302,8 @@ class shard_aware_token_bucket {
 
     static constexpr rate_resolution max_delta = std::chrono::duration_cast<rate_resolution>(std::chrono::hours(1));
 
+public:
+    // Tokens the bucket generates over the given time
     T accumulated_in(typename Clock::duration delta) const noexcept {
         auto d = std::min(std::chrono::duration_cast<rate_resolution>(delta), max_delta);
         return T(std::round(_rate * d.count()));
