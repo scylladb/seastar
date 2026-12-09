@@ -103,6 +103,15 @@ protected:
             uint32_t disk_write_dma_alignment,
             uint32_t disk_overwrite_dma_alignment,
             nowait_mode nowait_works, bool durable, bool aio_fdatasync);
+    // Performs FICLONERANGE into this file, returning the end offset of the
+    // cloned range in this file, or 0 if there was nothing to clone.
+    future<uint64_t> do_clone_range(file src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept;
+    // Runs func, which clones from this file into another. Implementations that order
+    // operations on the file run it so that it excludes writes and size changes, but not reads.
+    virtual future<uint64_t> run_as_clone_source(noncopyable_function<future<uint64_t> ()> func) noexcept;
+private:
+    // The part of do_clone_range() that runs under src's run_as_clone_source().
+    future<uint64_t> clone_from_source(file src, int src_fd, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept;
 public:
     virtual ~posix_file_impl() override;
     future<> flush() noexcept override;
@@ -116,6 +125,7 @@ public:
     future<int> fcntl_short(int op, uintptr_t arg) noexcept override;
     virtual future<> allocate(uint64_t position, uint64_t length) noexcept override;
     future<file_mapping> mmap(size_t length, mmap_prot prot, mmap_private priv, size_t offset) noexcept override;
+    future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept override;
     future<uint64_t> size() noexcept override;
     // close() never fails. It just reports errors and swallows them.
     // The user must call flush() first if they care aout stable storage semantics.
@@ -214,6 +224,8 @@ class append_challenged_posix_file_impl final : public posix_file_impl, public e
         truncate,
         flush,
         allocate,
+        clone_range,  // this file is the destination
+        clone_source, // this file is the source; can run with reads, but not with writes
     };
     struct op {
         opcode type;
@@ -227,6 +239,9 @@ class append_challenged_posix_file_impl final : public posix_file_impl, public e
     const unsigned _max_size_changing_ops = 0;
     unsigned _current_non_size_changing_ops = 0;
     unsigned _current_size_changing_ops = 0;
+    // Subsets of the above, used to keep writes and clones from this file apart
+    unsigned _current_writes = 0;
+    unsigned _current_clone_sources = 0;
     const bool _fsync_is_exclusive = true;
 
     // Set when the user is closing the file
@@ -271,6 +286,8 @@ private:
             return make_exception_future<T...>(std::current_exception());
         }
     }
+protected:
+    future<uint64_t> run_as_clone_source(noncopyable_function<future<uint64_t> ()> func) noexcept override;
 public:
     append_challenged_posix_file_impl(int fd, open_flags, file_open_options options, const internal::fs_info& fsi, dev_t device_id);
     ~append_challenged_posix_file_impl() override;
@@ -286,6 +303,7 @@ public:
     future<> truncate(uint64_t length) noexcept override;
     future<uint64_t> size() noexcept override;
     virtual future<> allocate(uint64_t position, uint64_t length) noexcept override;
+    future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept override;
     future<> close() noexcept override;
 
     friend class testing::append_challenged_posix_file_test;
