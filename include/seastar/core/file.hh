@@ -237,6 +237,10 @@ public:
     virtual future<int> fcntl_short(int op, uintptr_t arg) noexcept;
     virtual future<> allocate(uint64_t position, uint64_t length) = 0;
     virtual future<file_mapping> mmap(size_t length, mmap_prot prot, mmap_private priv, size_t offset) noexcept;
+    // Shares [src_offset, src_offset + length) of src into this file at dst_offset; see file::clone_range().
+    // The default fails with std::system_error(EOPNOTSUPP). Implementations that transform
+    // data (e.g. encryption, compression) must not forward it to the file they wrap.
+    virtual future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept;
     virtual future<uint64_t> size() = 0;
     virtual future<> close() = 0;
     virtual std::unique_ptr<file_handle_impl> dup();
@@ -506,6 +510,51 @@ public:
     /// The discard operation tells the file system that a range of offsets
     /// (which be aligned) is no longer needed and can be reused.
     future<> discard(uint64_t offset, uint64_t length) noexcept;
+
+    /// Shares a range of another file's data with this file, without copying it.
+    ///
+    /// Makes \c length bytes of this file, starting at \c dst_offset, share
+    /// the on-disk extents of \c src starting at \c src_offset (a "reflink"),
+    /// using the Linux \c FICLONERANGE ioctl. No data is read or written; the
+    /// two files share the blocks copy-on-write, so a later write to either file
+    /// does not affect the other. If the range extends past the end of this file,
+    /// the file is extended. The parameters follow <tt>struct file_clone_range</tt>.
+    ///
+    /// The operation is submitted to the reactor's syscall thread pool, since
+    /// the filesystem may need to block while it updates its metadata.
+    ///
+    /// Requirements (enforced by the filesystem, see \c ioctl_ficlonerange(2)):
+    /// - Both files must be on the same filesystem, and the filesystem must
+    ///   support reflinks (e.g. XFS created with \c reflink=1, or btrfs).
+    /// - \c src_offset, \c dst_offset and \c length must be multiples of the
+    ///   filesystem block size, except that the range may end at the end of
+    ///   \c src at an unaligned offset; in that case the destination range must
+    ///   end at or past the end of this file.
+    /// - The source and destination ranges must not overlap if \c src refers
+    ///   to the same file.
+    /// - Any data written to \c src must have completed (its write futures
+    ///   resolved) before calling this; \c src must remain open until the
+    ///   returned future resolves.
+    ///
+    /// Callers should be prepared to fall back to copying the data when the
+    /// operation fails with one of the "not supported here" errors below.
+    ///
+    /// \param src the file to share data from. It must be a regular file opened
+    ///            by seastar (e.g. with \ref open_file_dma()); files implemented
+    ///            by other \c file_impl types (including layered wrappers) are
+    ///            rejected with \c EXDEV.
+    /// \param src_offset offset in \c src of the first byte to share
+    /// \param length number of bytes to share; 0 means "up to the end of \c src"
+    /// \param dst_offset offset in this file at which the shared range starts
+    /// \return a future that becomes ready when the operation completes. It fails
+    ///         with \c std::system_error, notably with:
+    ///         - \c EOPNOTSUPP if this file or its filesystem does not support reflinks
+    ///           (for example tmpfs, ext4, or a \c file_impl that does not implement it);
+    ///         - \c EXDEV if \c src is on a different filesystem, or is not a
+    ///           seastar-opened regular file;
+    ///         - \c EINVAL if the offsets or length are misaligned, or the
+    ///           filesystem otherwise rejects the request.
+    future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept;
 
     /// Maps a portion of the file into memory.
     ///

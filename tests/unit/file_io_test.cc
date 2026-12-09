@@ -769,6 +769,82 @@ SEASTAR_TEST_CASE(test_underlying_file) {
     });
 }
 
+// Run with TMPDIR on a reflink-capable filesystem (XFS with reflink=1, btrfs) to
+// exercise the clone path; elsewhere (e.g. tmpfs) only the unsupported path is tested.
+SEASTAR_TEST_CASE(test_file_clone_range) {
+    return tmp_dir::do_with_thread([] (tmp_dir& t) {
+        auto is_unsupported = [] (const std::system_error& e) {
+            auto v = e.code().value();
+            return v == EOPNOTSUPP || v == EXDEV || v == EINVAL;
+        };
+        auto expect_errno = [] (int expected) {
+            return [expected] (const std::system_error& e) { return e.code().value() == expected; };
+        };
+
+        auto oflags = open_flags::rw | open_flags::create | open_flags::truncate;
+        auto src = open_file_dma((t.get_path() / "src").native(), oflags).get();
+        auto close_src = deferred_close(src);
+        auto dst = open_file_dma((t.get_path() / "dst").native(), oflags).get();
+        auto close_dst = deferred_close(dst);
+
+        // Non-posix files can't take part, whatever the filesystem.
+        auto layered = file(make_shared<test_layered_file>(src));
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(layered, 0, 0, 0).get(), std::system_error, expect_errno(EXDEV));
+        BOOST_REQUIRE_EXCEPTION(layered.clone_range(dst, 0, 0, 0).get(), std::system_error, expect_errno(EOPNOTSUPP));
+
+        // Use the filesystem block size as the clone granularity; it's at least the DMA alignment.
+        const uint64_t bs = std::max<uint64_t>(src.stat().get().st_blksize, src.disk_write_dma_alignment());
+        constexpr size_t nr_blocks = 4;
+        constexpr uint64_t tail = 100;
+        auto wbuf = allocate_aligned_buffer<char>(nr_blocks * bs, src.memory_dma_alignment());
+        for (size_t i = 0; i < nr_blocks * bs; ++i) {
+            wbuf[i] = char(i * 7 + i / bs);
+        }
+        BOOST_REQUIRE_EQUAL(src.dma_write(0, wbuf.get(), nr_blocks * bs).get(), nr_blocks * bs);
+        // Make the source end mid-block, to test cloning an unaligned tail.
+        const uint64_t src_size = (nr_blocks - 1) * bs + tail;
+        src.truncate(src_size).get();
+        src.flush().get();
+        std::string_view expected(wbuf.get(), src_size);
+
+        auto read_dst = [&] (uint64_t pos, uint64_t len) {
+            auto buf = dst.dma_read<char>(pos, len).get();
+            return std::string(buf.get(), buf.size());
+        };
+
+        // Share block 1 of src as block 0 of dst.
+        try {
+            dst.clone_range(src, bs, bs, 0).get();
+        } catch (const std::system_error& e) {
+            if (!is_unsupported(e)) {
+                throw;
+            }
+            BOOST_TEST_MESSAGE(fmt::format("clone_range not supported in {}: {}; skipping", t.get_path().native(), e.what()));
+            return;
+        }
+        BOOST_TEST_MESSAGE(fmt::format("clone_range supported in {}", t.get_path().native()));
+        BOOST_REQUIRE_EQUAL(dst.size().get(), bs);
+        BOOST_REQUIRE(read_dst(0, bs) == expected.substr(bs, bs));
+
+        // Length 0 shares up to the (unaligned) end of src; dst grows to match.
+        dst.clone_range(src, 2 * bs, 0, bs).get();
+        BOOST_REQUIRE_EQUAL(dst.size().get(), bs + (src_size - 2 * bs));
+        BOOST_REQUIRE_EQUAL(dst.stat().get().st_size, bs + (src_size - 2 * bs));
+        BOOST_REQUIRE(read_dst(0, 3 * bs) == expected.substr(bs, src_size - bs));
+
+        // Misaligned ranges are rejected.
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(src, 1, bs, 0).get(), std::system_error, expect_errno(EINVAL));
+
+        // Writes to the clone don't leak into the source.
+        auto zeros = allocate_aligned_buffer<char>(bs, dst.memory_dma_alignment());
+        std::fill_n(zeros.get(), bs, 0);
+        BOOST_REQUIRE_EQUAL(dst.dma_write(0, zeros.get(), bs).get(), bs);
+        auto sbuf = src.dma_read<char>(bs, bs).get();
+        BOOST_REQUIRE(std::string_view(sbuf.get(), sbuf.size()) == expected.substr(bs, bs));
+        BOOST_REQUIRE(read_dst(0, bs) == std::string(bs, '\0'));
+    });
+}
+
 SEASTAR_TEST_CASE(test_file_stat_method_with_file) {
     return tmp_dir::do_with_thread([] (tmp_dir& t) {
         auto oflags = open_flags::rw | open_flags::create | open_flags::truncate;
