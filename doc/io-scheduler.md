@@ -122,8 +122,9 @@ The global token bucket described above limits the total disk throughput across
 all shards.  The dispatch algorithm distributes those tokens to individual
 priority classes on each shard so that:
 
-1. Each class gets a portion of the total capacity proportional to its demand,
-   which is derived from its configured shares.
+1. Each class gets a portion of the total capacity proportional to its demand:
+   what it needs for the requests it has queued, capped by its configured
+   shares (see below).
 2. A busy shard cannot starve a quiet one — tokens accumulate independently per
    consumer, proportionally to its demand, from a shared clock counter.  The
    demand a shard publishes is the sum of demand of its active classes.
@@ -158,13 +159,46 @@ On every `poll_io_queue()` call the scheduler executes two phases:
 
 1. `replenish_capacity(now)` — advances the global token bucket clock,
    converting elapsed wall time into tokens at the configured rate.
-2. `dispatch_root.refill()` — the root's consumer drains its accumulated
+2. `priority_class_data.update_demand()` — every active class works out what
+   it asks for on each stream this poll, and the change, if any, travels up
+   the tree to the root, which publishes the shard's sum to the global bucket
+   (see "Demand" below).
+3. `dispatch_root.refill()` — the root's consumer drains its accumulated
    tokens from the global bucket into the root's local pouch.  Each consumer
    accumulates tokens proportionally to its published demand out of
    `total_demand` across all active consumers on all shards.
-3. `dispatch_root.redistribute()` — recursively distributes the root pouch
+4. `dispatch_root.redistribute()` — recursively distributes the root pouch
    to children (groups and root-level classes) proportionally to their demand.
    Groups in turn redistribute to their member classes the same way.
+
+## Demand
+
+Shares say how the disk is split when everybody wants more than they get.  A
+class that has little queued shouldn't hold a portion of the disk it cannot
+use, neither against its siblings nor against the other shards, so what the
+tree actually splits by is demand, worked out per class and per stream on
+every poll:
+
+```
+need   = queued capacity on the stream - tokens already in the pouch
+price  = tokens the disk generates over the poll interval / total demand
+demand = clamp(need / price, 1, shares)
+```
+
+The price of a unit of demand comes from the global bucket: what the disk
+generates over the poll interval, divided by the demand everybody published
+last.  So a class asks for as many units as buy its backlog this poll, never
+less than one, so that it keeps a foothold, and never more than its shares.
+With a backlog larger than its full share can serve, it asks for the shares,
+and the split is the share-proportional one; with a small backlog it asks for
+little and leaves the rest to others.  The tokens a class is given beyond what
+it uses sit in its pouch and count against its need on the next poll, so an
+over-served class winds down by itself.
+
+A group asks for what its active children ask for, capped by its own shares.
+The root publishes the shard's sum to the global bucket, where it becomes the
+consumer's weight, skipping changes below 1/8 of what was published last so
+that a steady workload keeps the shared counter quiet.
 
 **Phase 2 — Dispatch (per-class request drain):**
 
