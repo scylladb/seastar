@@ -737,7 +737,7 @@ static size_t combined_bandwidth(const bandwidth_measurement& a, const bandwidth
 // enough that the burst no longer dominates the comparison; min_window puts a
 // floor on the measured interval for those. The default of 5 seconds dilutes
 // the burst enough for the plain "reaches the goal" checks.
-static future<bandwidth_measurement> run_and_check_bandwidth(io_queue_for_tests& tio, scheduling_group sg, size_t bandwidth_goal, unsigned parallelizm = 1, std::chrono::seconds min_window = std::chrono::seconds(5), size_t req_size = 128*1024) {
+static future<bandwidth_measurement> run_and_check_bandwidth(io_queue_for_tests& tio, scheduling_group sg, size_t bandwidth_goal, unsigned parallelizm = 1, std::chrono::seconds min_window = std::chrono::seconds(5), size_t req_size = 128*1024, int direction = internal::io_direction_and_length::read_idx) {
     fmt::print("Run {} workload\n", internal::scheduling_group_index(sg));
     bool keep_going = true;
     uint64_t nr_requests = 0;
@@ -745,7 +745,7 @@ static future<bandwidth_measurement> run_and_check_bandwidth(io_queue_for_tests&
     auto submitter = parallel_for_each(std::views::iota(0u, parallelizm), [&] (auto i) {
         return do_until([&keep_going] { return !keep_going; }, [&] {
             return tio.queue_request(sg,
-                internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
+                internal::io_direction_and_length(direction, req_size),
                 internal::io_request::make_write(0, 0, nullptr, req_size, false),
                 nullptr, {}).then([&nr_requests] (auto size) {
                     nr_requests++;
@@ -1144,6 +1144,128 @@ SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_other_shard_leaves) {
     hi_submitter.get();
 
     fmt::print("lo: {} MB/s, disk: {} MB/s, hi takes {} KB/s\n", bw_lo >> 20, bw_limit >> 20, hi_bandwidth >> 10);
+    BOOST_REQUIRE_GE(bw_lo, (bw_limit - hi_bandwidth) * 0.9);
+}
+
+// A class that only reads must not hold back writers on other shards with
+// its shares. On its own shard it wouldn't anyway: the tokens it doesn't
+// use for writes fill its pouch and overflow to its siblings.
+SEASTAR_THREAD_TEST_CASE(test_read_only_class_does_not_reserve_writes) {
+    internal::disk_config_params disk_config(1);
+
+    const size_t bw_limit = 50 << 20;  // 50 MB/s each way
+    constexpr size_t req_size = 4096;
+
+    internal::disk_params d;
+    d.read_bytes_rate = bw_limit;
+    d.write_bytes_rate = bw_limit;
+
+    auto io_config = disk_config.generate_config(d, 0, 1);
+    io_config.mountpoint = "duplex-demand-test";
+    io_config.duplex = true;
+    io_config.with_metrics = false;
+    io_queue_for_tests shard0(io_config);
+    io_queue_for_tests shard1(shard0.group);
+
+    auto sg_rd = create_scheduling_group("rd", 1000).get();
+    auto sg_wr = create_scheduling_group("wr", 100).get();
+    auto destroy_groups = defer([&] () noexcept {
+        destroy_scheduling_group(sg_wr).get();
+        destroy_scheduling_group(sg_rd).get();
+    });
+
+    background_drain drain({&shard0, &shard1}, std::chrono::microseconds(500));
+    auto stop = defer([&] () noexcept {
+        drain.stop().get();
+    });
+
+    // Shard 0: the reader saturates the reads stream for as long as the
+    // writer is measured. A poll serves ~7 of its requests, so with 16 in
+    // flight it never runs dry and stays active throughout, keeping its
+    // shares in the bucket; with fewer it would drop out on some polls
+    // and hand the writer those polls' writes for free.
+    bool rd_keep_going = true;
+    uint64_t rd_nr_requests = 0;
+    auto rd_submitter = parallel_for_each(std::views::iota(0u, 16u), [&] (auto) {
+        return do_until([&rd_keep_going] { return !rd_keep_going; }, [&] {
+            return shard0.queue_request(sg_rd,
+                internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
+                internal::io_request::make_write(0, 0, nullptr, req_size, false),
+                nullptr, {}).then([&rd_nr_requests] (auto) {
+                    rd_nr_requests++;
+                    return make_ready_future<>();
+                });
+        });
+    });
+
+    // Shard 1: the writer saturates the writes stream. Counted by shares
+    // the reader's shard would take 1000/1100 of the writes stream too,
+    // leaving the writer with 4.5 MB/s; it asks for nothing there, so the
+    // writer gets it all.
+    auto start = std::chrono::steady_clock::now();
+    auto bw_wr = run_and_check_bandwidth(shard1, sg_wr, bw_limit * 0.9, 16, std::chrono::seconds(5), req_size, internal::io_direction_and_length::write_idx).get().bandwidth();
+    auto bw_rd = bandwidth_measurement{rd_nr_requests * req_size, start, std::chrono::steady_clock::now()}.bandwidth();
+
+    rd_keep_going = false;
+    rd_submitter.get();
+
+    fmt::print("rd: {} MB/s, wr: {} MB/s, disk: {} MB/s each way\n", bw_rd >> 20, bw_wr >> 20, bw_limit >> 20);
+    BOOST_REQUIRE_GE(bw_rd, bw_limit * 0.9);
+    BOOST_REQUIRE_GE(bw_wr, bw_limit * 0.9);
+}
+
+// A group with many shares and little to do must leave the disk to a
+// class with few shares on another shard, the same way a class does
+SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_quiet_group_leaves) {
+    internal::disk_config_params disk_config(1);
+
+    const size_t bw_limit = 50 << 20;  // 50 MB/s
+    constexpr size_t req_size = 4096;
+    const auto hi_period = std::chrono::milliseconds(2);
+    const size_t hi_bandwidth = req_size * 500;  // 2 MB/s
+
+    internal::disk_params d;
+    d.read_bytes_rate = bw_limit;
+    d.write_bytes_rate = bw_limit;
+
+    auto io_config = disk_config.generate_config(d, 0, 1);
+    io_config.mountpoint = "group-demand-test";
+    io_config.with_metrics = false;
+    io_queue_for_tests shard0(io_config);
+    io_queue_for_tests shard1(shard0.group);
+
+    auto ssg = create_scheduling_supergroup(2000).get();
+    auto sg_hi = create_scheduling_group("hi", "hi", 100, ssg).get();
+    auto sg_lo = create_scheduling_group("lo", 100).get();
+    auto destroy_groups = defer([&] () noexcept {
+        destroy_scheduling_group(sg_lo).get();
+        destroy_scheduling_group(sg_hi).get();
+        destroy_scheduling_supergroup(ssg).get();
+    });
+
+    background_drain drain({&shard0, &shard1}, std::chrono::microseconds(500));
+    auto stop = defer([&] () noexcept {
+        drain.stop().get();
+    });
+
+    // Shard 0: the group's only class issues a request every 2ms
+    bool hi_keep_going = true;
+    auto hi_submitter = do_until([&hi_keep_going] { return !hi_keep_going; }, [&] {
+        return shard0.queue_request(sg_hi,
+            internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
+            internal::io_request::make_write(0, 0, nullptr, req_size, false),
+            nullptr, {}).then([&] (auto) {
+                return seastar::sleep(hi_period);
+            });
+    });
+
+    // Shard 1: low shares, as much as it can get
+    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 8, std::chrono::seconds(5), req_size).get().bandwidth();
+
+    hi_keep_going = false;
+    hi_submitter.get();
+
+    fmt::print("lo: {} MB/s, disk: {} MB/s, group takes {} KB/s\n", bw_lo >> 20, bw_limit >> 20, hi_bandwidth >> 10);
     BOOST_REQUIRE_GE(bw_lo, (bw_limit - hi_bandwidth) * 0.9);
 }
 
