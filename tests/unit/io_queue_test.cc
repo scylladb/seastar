@@ -86,7 +86,12 @@ struct io_queue_for_tests {
     timer<> kicker;
 
     io_queue_for_tests(const io_queue::config& cfg = io_queue::config{0})
-        : group(std::make_shared<io_group>(cfg, 1))
+        : io_queue_for_tests(std::make_shared<io_group>(cfg, 1))
+    { }
+
+    // Another queue on an existing group, the way another shard has it
+    explicit io_queue_for_tests(io_group_ptr g)
+        : group(std::move(g))
         , sink()
         , queue(group, sink)
         , kicker([this] { kick(); })
@@ -771,7 +776,7 @@ static future<bandwidth_measurement> run_and_check_bandwidth(io_queue_for_tests&
 }
 
 struct background_drain {
-    io_queue_for_tests& tio;
+    std::vector<io_queue_for_tests*> tios;
     bool keep_going;
     std::chrono::microseconds poll_interval;
     future<> done;
@@ -779,12 +784,14 @@ struct background_drain {
     future<> start_draining() {
         return async([this] {
             while (keep_going) {
-                tio.queue.poll_io_queue();
-                tio.sink.drain([] (const internal::io_request& rq, io_completion* desc) -> bool {
-                    const auto& op = rq.as<internal::io_request::operation::write>();
-                    desc->complete_with(op.size);
-                    return true;
-                });
+                for (auto* tio : tios) {
+                    tio->queue.poll_io_queue();
+                    tio->sink.drain([] (const internal::io_request& rq, io_completion* desc) -> bool {
+                        const auto& op = rq.as<internal::io_request::operation::write>();
+                        desc->complete_with(op.size);
+                        return true;
+                    });
+                }
                 if (poll_interval.count() > 0) {
                     seastar::sleep(poll_interval).get();
                 } else {
@@ -794,11 +801,15 @@ struct background_drain {
         });
     }
 
-    background_drain(io_queue_for_tests& t, std::chrono::microseconds interval = {})
-        : tio(t)
+    background_drain(std::vector<io_queue_for_tests*> t, std::chrono::microseconds interval = {})
+        : tios(std::move(t))
         , keep_going(true)
         , poll_interval(interval)
         , done(start_draining())
+    { }
+
+    background_drain(io_queue_for_tests& t, std::chrono::microseconds interval = {})
+        : background_drain(std::vector<io_queue_for_tests*>{&t}, interval)
     { }
 
     future<> stop() {
