@@ -46,6 +46,7 @@
 #include <seastar/util/string_utils.hh>
 #include <seastar/http/internal/content_source.hh>
 #include <seastar/core/abort_on_expiry.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/net/tls.hh>
@@ -2069,6 +2070,112 @@ SEASTAR_THREAD_TEST_CASE(test_client_no_retry_after_abort_during_should_retry) {
     BOOST_REQUIRE_EQUAL(handled, 1);
 }
 
+// A pooled connection the server closes leaves the pool by itself, so the next request
+// dials instead of failing on it.
+SEASTAR_TEST_CASE(test_client_drops_pooled_connection_closed_by_server) {
+    return seastar::async([] {
+        loopback_connection_factory lcf(1);
+        auto ss = lcf.get_server_socket();
+        // The first connection is closed only once it is in the pool, not while in use.
+        promise<> pooled;
+        auto reply_once = [] (accept_result ar, future<> close_when) {
+            return seastar::async([sk = std::move(ar.connection), close_when = std::move(close_when)] () mutable {
+                input_stream<char> in = sk.input();
+                output_stream<char> out = sk.output();
+                read_simple_http_request(in);
+                out.write(make_reply("200 OK", 0)).get();
+                out.flush().get();
+                close_when.get();
+                out.close().get();
+            });
+        };
+        future<> server = ss.accept().then([&pooled, reply_once] (accept_result ar) {
+            return reply_once(std::move(ar), pooled.get_future());
+        }).then([&ss, reply_once] {
+            return ss.accept().then([reply_once] (accept_result ar) {
+                return reply_once(std::move(ar), make_ready_future<>());
+            });
+        });
+
+        auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
+        bool released = false;
+        auto release = [&pooled, &released] {
+            if (!released) {
+                released = true;
+                pooled.set_value();
+            }
+        };
+        auto stop = defer([&] () noexcept {
+            release();
+            cln.close().get();
+            ss.abort_accept();
+            server.handle_exception([] (auto) {}).get();
+        });
+        auto send_request = [&cln] {
+            cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply& rep, input_stream<char>&&) {
+                BOOST_REQUIRE_EQUAL(rep._status, http::reply::status_type::ok);
+                return make_ready_future<>();
+            }).get();
+        };
+        send_request();
+        BOOST_REQUIRE_EQUAL(cln.idle_connections_nr(), 1);
+        release();
+        for (int i = 0; i < 200 && cln.idle_connections_nr() != 0; i++) {
+            seastar::sleep(std::chrono::milliseconds(10)).get();
+        }
+        BOOST_REQUIRE_EQUAL(cln.idle_connections_nr(), 0);
+        send_request();
+        BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 2);
+    });
+}
+
+// A connection the server shuts down while a request is still using it is closed when the
+// request ends, not put into the pool, where dropping its last reference would destroy it
+// without closing it. The server sees the client close its side.
+SEASTAR_THREAD_TEST_CASE(test_client_closes_connection_shut_down_while_in_use) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    promise<> server_closed;
+    promise<> client_closed;
+    // Set while the server waits for the client to close, so teardown can stop that wait.
+    connected_socket* waiting = nullptr;
+    auto server = ss.accept().then([&server_closed, &client_closed, &waiting] (accept_result ar) {
+        return seastar::async([sk = std::move(ar.connection), &server_closed, &client_closed, &waiting] () mutable {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            read_simple_http_request(in);
+            out.write(make_reply("200 OK", 0)).get();
+            out.flush().get();
+            out.close().get();
+            server_closed.set_value();
+            waiting = &sk;
+            auto stop_waiting = defer([&waiting] () noexcept { waiting = nullptr; });
+            while (!in.read().get().empty()) {
+            }
+            client_closed.set_value();
+        });
+    });
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
+    auto stop = defer([&] () noexcept {
+        if (waiting) {
+            waiting->shutdown_input();
+        }
+        cln.close().get();
+        ss.abort_accept();
+        server.handle_exception([] (auto) {}).get();
+    });
+    auto deadline = lowres_clock::now() + std::chrono::seconds(10);
+    with_timeout(deadline, cln.make_request(http::request::make("GET", "test", "/test"), [&server_closed] (const http::reply& rep, input_stream<char>&&) {
+        // Finish only once the shutdown has reached the client.
+        return server_closed.get_future().then([] {
+            return seastar::sleep(std::chrono::milliseconds(10));
+        });
+    })).get();
+    BOOST_REQUIRE_EQUAL(cln.idle_connections_nr(), 0);
+    with_timeout(deadline, client_closed.get_future()).get();
+}
+
 // A handler that failed with more body unread than is worth draining leaves the
 // connection mid-reply, so it cannot be reused.
 SEASTAR_TEST_CASE(test_client_drops_connection_after_handler_error_mid_body) {
@@ -3220,6 +3327,12 @@ future<> test_client_close_connection(bool chunked) {
                     } catch (...) {
                         break;
                     }
+                }
+                // A keep-alive server keeps the connection until the client closes it. Closing
+                // it here would race the client's second request, which reuses the connection.
+                try {
+                    while (!in.read().get().empty()) {}
+                } catch (...) {
                 }
                 out.close().handle_exception_type([](std::system_error& ex){
                     if (ex.code().value() == EPIPE) {
