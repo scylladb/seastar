@@ -21,10 +21,12 @@
 
 
 #include <cassert>
+#include <charconv>
 #include <concepts>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <seastar/core/loop.hh>
@@ -135,6 +137,68 @@ future<> connection::send_request_head(const request& req) {
     });
 }
 
+// RFC 9110 6.4.1 and 15.4.5: a 1xx, a 204 and a 304 carry no body whatever
+// Content-Length says.
+static bool reply_status_has_no_body(reply::status_type status) {
+    return reply::classify_status(status) == reply::status_class::informational
+            || status == reply::status_type::no_content || status == reply::status_type::not_modified;
+}
+
+// RFC 9110 8.6 and RFC 9112 6.3: each value is 1*DIGIT, and repeated field lines arrive
+// joined with commas, a list that is valid when all its values are the same number.
+// Spaces and tabs around the commas and empty elements are allowed (RFC 9110 5.6.1).
+static std::optional<size_t> parse_content_length(std::string_view v) {
+    auto is_space_or_tab = [] (char c) { return c == ' ' || c == '\t'; };
+    const char* p = v.data();
+    const char* const end = v.data() + v.size();
+    std::optional<size_t> length;
+    while (true) {
+        while (p != end && is_space_or_tab(*p)) {
+            ++p;
+        }
+        if (p != end && *p != ',') {
+            size_t n;
+            auto [ptr, ec] = std::from_chars(p, end, n);
+            if (ec != std::errc() || (length && *length != n)) {
+                return std::nullopt;
+            }
+            length = n;
+            p = ptr;
+            while (p != end && is_space_or_tab(*p)) {
+                ++p;
+            }
+        }
+        if (p == end) {
+            return length;
+        }
+        if (*p != ',') {
+            return std::nullopt;
+        }
+        ++p;
+    }
+}
+
+// RFC 9112 6.3: a body is chunked-framed when chunked is the final transfer coding,
+// whatever codings precede it; those are left for the handler to decode.
+static bool transfer_coding_ends_with_chunked(std::string_view v) {
+    auto is_space_or_tab = [] (char c) { return c == ' ' || c == '\t'; };
+    while (!v.empty()) {
+        auto comma = v.rfind(',');
+        auto last = comma == std::string_view::npos ? v : v.substr(comma + 1);
+        while (!last.empty() && is_space_or_tab(last.front())) {
+            last.remove_prefix(1);
+        }
+        while (!last.empty() && is_space_or_tab(last.back())) {
+            last.remove_suffix(1);
+        }
+        if (!last.empty()) {
+            return seastar::internal::case_insensitive_cmp()(sstring(last), "chunked");
+        }
+        v = comma == std::string_view::npos ? std::string_view() : v.substr(0, comma);
+    }
+    return false;
+}
+
 future<connection::reply_ptr> connection::recv_reply() {
     http_response_parser parser;
     return do_with(std::move(parser), [this] (auto& parser) {
@@ -150,8 +214,15 @@ future<connection::reply_ptr> connection::recv_reply() {
             }
 
             auto resp = parser.get_parsed_response();
-            sstring length_header = resp->get_header("Content-Length");
-            resp->content_length = strtol(length_header.c_str(), nullptr, 10);
+            if (auto it = resp->_headers.find("Content-Length"); it != resp->_headers.end()) {
+                if (auto length = parse_content_length(it->second)) {
+                    resp->content_length = *length;
+                } else if (!reply_status_has_no_body(resp->_status)) {
+                    // RFC 9112 6.3: the framing is invalid, so the connection cannot be read on.
+                    // A bodiless reply is framed without it, so there it is only ignored.
+                    throw httpd::response_parsing_exception(format("Invalid Content-Length in http server response: {}", it->second));
+                }
+            }
             if ((resp->_version != "1.1") || seastar::internal::case_insensitive_cmp()(resp->get_header("Connection"), "close")) {
                 _persistent = false;
             }
@@ -224,7 +295,7 @@ public:
 
 input_stream<char> connection::in(reply& rep) {
     std::unique_ptr<data_source_impl> src;
-    if (seastar::internal::case_insensitive_cmp()(rep.get_header("Transfer-Encoding"), "chunked")) {
+    if (transfer_coding_ends_with_chunked(rep.get_header("Transfer-Encoding"))) {
         src = std::make_unique<httpd::internal::chunked_source_impl>(_read_buf, rep.chunk_extensions, rep.trailing_headers, rep.left_content_length);
     } else {
         src = std::make_unique<httpd::internal::content_length_source_impl>(_read_buf, rep.content_length, rep.left_content_length);
@@ -457,22 +528,21 @@ public:
     }
 };
 
-// RFC 9110 6.4.1 and 15.4.5: a 1xx, a 204 and a 304 carry no body whatever
-// Content-Length says, and neither does the answer to a HEAD. Reading one would
-// take the bytes of the next reply on the connection for this one's body.
+// Neither a bodiless status nor the answer to a HEAD has a body. Reading one would take
+// the bytes of the next reply on the connection for this one's body.
 input_stream<char> client::make_body_stream(connection& con, const request& req, reply& rep) {
-    if (req._method == "HEAD" || reply::classify_status(rep._status) == reply::status_class::informational
-            || rep._status == reply::status_type::no_content || rep._status == reply::status_type::not_modified) {
+    if (req._method == "HEAD" || reply_status_has_no_body(rep._status)) {
         if (reply::classify_status(rep._status) == reply::status_class::informational) {
             // An interim reply: the final one still follows it on this connection.
             con._persistent = false;
         }
         return input_stream<char>(data_source(std::make_unique<skip_body_source>(rep)));
     }
-    if (!seastar::internal::case_insensitive_cmp()(rep.get_header("Transfer-Encoding"), "chunked")
-            && rep.get_header("Content-Length").empty()) {
-        // Neither framing: the body ends where the connection does (RFC 9112 6.3), so no
-        // reply can follow it.
+    auto te = rep._headers.find("Transfer-Encoding");
+    bool chunked = te != rep._headers.end() && transfer_coding_ends_with_chunked(te->second);
+    if (!chunked && (te != rep._headers.end() || !rep._headers.contains("Content-Length"))) {
+        // A transfer coding without chunked last, or no framing at all: the body ends where
+        // the connection does (RFC 9112 6.3), so no reply can follow it.
         con._persistent = false;
         return input_stream<char>(data_source(std::make_unique<httpd::internal::close_delimited_source_impl>(con._read_buf)));
     }

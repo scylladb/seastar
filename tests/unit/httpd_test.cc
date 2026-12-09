@@ -1227,53 +1227,61 @@ SEASTAR_TEST_CASE(test_client_chunked_body_ends_early) {
     });
 }
 
-// A reply body with neither Content-Length nor chunked encoding runs until the server
-// closes the connection: the handler gets all of it, and the connection is not reused.
-SEASTAR_TEST_CASE(test_client_reads_close_delimited_reply_body) {
-    return seastar::async([] {
-        loopback_connection_factory lcf(1);
-        auto ss = lcf.get_server_socket();
-        const sstring body = "a body that ends when the connection does";
-        future<> server = ss.accept().then([&body] (accept_result ar) {
-            return seastar::async([sk = std::move(ar.connection), &body] () mutable {
+// A reply body without a length or chunked framing runs until the server closes the
+// connection: the handler gets all of it, and the connection is not reused.
+static void check_close_delimited_reply_body(sstring framing_lines) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    const sstring body = "a body that ends when the connection does";
+    future<> server = ss.accept().then([&body, framing_lines] (accept_result ar) {
+        return seastar::async([sk = std::move(ar.connection), &body, framing_lines] () mutable {
+            input_stream<char> in = sk.input();
+            output_stream<char> out = sk.output();
+            read_simple_http_request(in);
+            out.write(sstring("HTTP/1.1 200 OK\r\nHost: localhost\r\n") + framing_lines + "\r\n" + body).get();
+            out.flush().get();
+            out.close().get();
+        });
+    }).then([&ss] {
+        return ss.accept().then([] (accept_result ar) {
+            return seastar::async([sk = std::move(ar.connection)] () mutable {
                 input_stream<char> in = sk.input();
                 output_stream<char> out = sk.output();
                 read_simple_http_request(in);
-                out.write(sstring("HTTP/1.1 200 OK\r\nHost: localhost\r\n\r\n") + body).get();
+                out.write(sstring("HTTP/1.1 200 OK\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")).get();
                 out.flush().get();
                 out.close().get();
             });
-        }).then([&ss] {
-            return ss.accept().then([] (accept_result ar) {
-                return seastar::async([sk = std::move(ar.connection)] () mutable {
-                    input_stream<char> in = sk.input();
-                    output_stream<char> out = sk.output();
-                    read_simple_http_request(in);
-                    out.write(sstring("HTTP/1.1 200 OK\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")).get();
-                    out.flush().get();
-                    out.close().get();
-                });
+        });
+    });
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
+    auto stop = defer([&] () noexcept {
+        cln.close().get();
+        ss.abort_accept();
+        server.handle_exception([] (auto) {}).get();
+    });
+    sstring got;
+    cln.make_request(http::request::make("GET", "test", "/test"), [&got] (const http::reply&, input_stream<char>&& in) {
+        return do_with(std::move(in), [&got] (auto& in) {
+            return util::read_entire_stream_contiguous(in).then([&got] (sstring s) {
+                got = std::move(s);
             });
         });
+    }).get();
+    BOOST_REQUIRE_EQUAL(got, body);
+    cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&&) {
+        return make_ready_future<>();
+    }).get();
+    BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 2);
+}
 
-        auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
-        sstring got;
-        cln.make_request(http::request::make("GET", "test", "/test"), [&got] (const http::reply&, input_stream<char>&& in) {
-            return do_with(std::move(in), [&got] (auto& in) {
-                return util::read_entire_stream_contiguous(in).then([&got] (sstring s) {
-                    got = std::move(s);
-                });
-            });
-        }).get();
-        BOOST_REQUIRE_EQUAL(got, body);
-        cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&&) {
-            return make_ready_future<>();
-        }).get();
-        BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 2);
-
-        cln.close().get();
-        server.get();
-    });
+SEASTAR_THREAD_TEST_CASE(test_client_reads_close_delimited_reply_body) {
+    check_close_delimited_reply_body("");
+    // A transfer coding without chunked last does not frame the body either (RFC 9112 6.3).
+    check_close_delimited_reply_body("Transfer-Encoding: gzip\r\n");
+    // Transfer-Encoding overrides Content-Length (RFC 9112 6.3).
+    check_close_delimited_reply_body("Transfer-Encoding: gzip\r\nContent-Length: 4\r\n");
 }
 
 // A final reply instead of 100 Continue leaves the request body unsent, while the server
@@ -2032,6 +2040,93 @@ SEASTAR_THREAD_TEST_CASE(test_client_drops_connection_after_interim_reply) {
         return make_ready_future<>();
     }).get();
     BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 2);
+}
+
+// Sends one reply with the given framing field lines and body, whose content is "abcd", then
+// a second reply. Valid framing delivers the content and keeps the connection; invalid
+// framing fails the request as a malformed reply and closes the connection (RFC 9112 6.3).
+static void check_reply_framing(sstring status, sstring framing_lines, sstring body, bool valid) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    auto server = serve_replies(ss, {
+        format("HTTP/1.1 {}\r\nHost: localhost\r\n{}\r\n{}", status, framing_lines, body),
+        make_reply("200 OK", 0)});
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
+    auto stop = defer([&] () noexcept {
+        cln.close().get();
+        ss.abort_accept();
+        server.get();
+    });
+    // Misread framing waits for bytes that never come; the deadline turns that into a failure.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(5));
+    auto first = cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply& rep, input_stream<char>&& in) {
+        if (rep._status != http::reply::status_type::ok) {
+            return make_ready_future<>();
+        }
+        return do_with(std::move(in), [] (auto& in) {
+            return util::read_entire_stream_contiguous(in).then([] (sstring body) {
+                BOOST_REQUIRE_EQUAL(body, "abcd");
+            });
+        });
+    }, std::nullopt, &deadline.abort_source());
+    if (valid) {
+        first.get();
+    } else {
+        BOOST_REQUIRE_THROW(first.get(), httpd::response_parsing_exception);
+    }
+    cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply& rep, input_stream<char>&&) {
+        BOOST_REQUIRE_EQUAL(rep._status, http::reply::status_type::ok);
+        return make_ready_future<>();
+    }).get();
+    BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), valid ? 1 : 2);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_accepts_valid_content_length) {
+    check_reply_framing("200 OK", "Content-Length: 4\r\n", "abcd", true);
+    // Repeated field lines are joined into a list, valid when all values are equal.
+    check_reply_framing("200 OK", "Content-Length: 4\r\nContent-Length: 4\r\n", "abcd", true);
+    check_reply_framing("200 OK", "Content-Length: 4 ,\t04, ,\r\n", "abcd", true);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_rejects_invalid_content_length) {
+    for (auto lines : {"Content-Length: 4x\r\n", "Content-Length: 4\r\nContent-Length: 5\r\n", "Content-Length: 4 4\r\n",
+            "Content-Length: +4\r\n", "Content-Length: -4\r\n", "Content-Length:\r\n", "Content-Length: ,\r\n",
+            "Content-Length: 99999999999999999999999\r\n"}) {
+        BOOST_TEST_MESSAGE(lines);
+        check_reply_framing("200 OK", lines, "abcd", false);
+    }
+}
+
+// The body is chunked-framed when chunked is the final transfer coding (RFC 9112 6.3);
+// codings before it are left for the handler.
+SEASTAR_THREAD_TEST_CASE(test_client_reads_chunked_framed_reply_body) {
+    for (auto coding : {"chunked", "Chunked", "chunked ,", "gzip, chunked"}) {
+        BOOST_TEST_MESSAGE(coding);
+        check_reply_framing("200 OK", format("Transfer-Encoding: {}\r\n", coding), "4\r\nabcd\r\n0\r\n\r\n", true);
+    }
+}
+
+// A 204 has no body whatever its Content-Length says (RFC 9112 6.3), so a value that would
+// be invalid elsewhere neither fails the reply nor costs the connection.
+SEASTAR_THREAD_TEST_CASE(test_client_ignores_content_length_of_bodiless_reply) {
+    loopback_connection_factory lcf(1);
+    auto ss = lcf.get_server_socket();
+    auto server = serve_replies(ss, {"HTTP/1.1 204 No Content\r\nHost: localhost\r\nContent-Length: 4x\r\n\r\n", make_reply("200 OK", 0)});
+
+    auto cln = http::client(std::make_unique<loopback_http_factory>(lcf));
+    auto stop = defer([&] () noexcept {
+        cln.close().get();
+        ss.abort_accept();
+        server.get();
+    });
+    for (auto status : {http::reply::status_type::no_content, http::reply::status_type::ok}) {
+        cln.make_request(http::request::make("GET", "test", "/test"), [status] (const http::reply& rep, input_stream<char>&&) {
+            BOOST_REQUIRE_EQUAL(rep._status, status);
+            return make_ready_future<>();
+        }).get();
+    }
+    BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 1);
 }
 
 // An abort that comes while the retry strategy decides ends the request with the abort,
