@@ -568,6 +568,8 @@ class io_queue::priority_class_data final : public io_queue::priority_entity {
     struct class_stream_state {
         // Pending requests
         queued_io_request::list_t queue;
+        // Their total capacity, i.e. the backlog in tokens
+        capacity_t queued = 0;
         // Running total of capacity consumed by this class when its requests
         // succeed at try_consume() in the dispatch pass.  Exposed via the
         // "consumption" metric.
@@ -650,7 +652,6 @@ public:
     }
 
     capacity_t consumption(stream_id s) const noexcept { return _class_streams[s].consumption; }
-    void account_consumption(stream_id s, capacity_t cost) noexcept { _class_streams[s].consumption += cost; }
 
     priority_class_data(scheduling_group sg, uint32_t shares, io_queue& q,
                         io_group::priority_class_data& pg, priority_entity& parent)
@@ -676,7 +677,8 @@ public:
         _parent->remove_child(*this);
     }
 
-    void on_queue() noexcept {
+    void on_queue(stream_id si, capacity_t cap) noexcept {
+        _class_streams[si].queued += cap;
         if (_nr_queued++ == 0) {
             activate();
             if (_nr_executing == 0) {
@@ -701,10 +703,19 @@ public:
         grab_bandwidth(tokens);
     }
 
-    void on_cancel() noexcept {
+    // The request stays in the queue until the dispatch pass pops it, with
+    // zero capacity, so the backlog accounting is done here, not there
+    void on_cancel(stream_id si, capacity_t cap) noexcept {
+        _class_streams[si].queued -= cap;
         if (--_nr_queued == 0) {
             deactivate();
         }
+    }
+
+    // Called when the dispatch pass pops a request having paid for it
+    void on_dequeue(stream_id si, capacity_t cost) noexcept {
+        _class_streams[si].queued -= cost;
+        _class_streams[si].consumption += cost;
     }
 
     void on_complete(std::chrono::duration<double> lat) noexcept {
@@ -829,7 +840,7 @@ void io_desc_read_write::complete(size_t res) noexcept {
 
 void io_desc_read_write::cancel() noexcept {
     SEASTAR_IO_TRACE(io_queue_cancelled, this);
-    _pclass.on_cancel();
+    _pclass.on_cancel(_stream, _fq_capacity);
     _pr.set_exception(std::make_exception_ptr(default_io_exception_factory::cancelled()));
     delete this;
 }
@@ -1424,7 +1435,7 @@ future<size_t> io_queue::queue_one_request(scheduling_group sg, io_direction_and
 
         auto stream_idx = queued_req->stream();
         pclass.queue(stream_idx).push_back(*queued_req.release());
-        pclass.on_queue();
+        pclass.on_queue(stream_idx, cap);
         _queued_requests++;
         return fut;
     });
@@ -1556,7 +1567,7 @@ void io_queue::poll_io_queue() {
                     break;
                 }
                 q.pop_front();
-                pc->account_consumption(si, cost);
+                pc->on_dequeue(si, cost);
                 req.dispatch();
             }
         }
