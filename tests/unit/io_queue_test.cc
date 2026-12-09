@@ -1088,6 +1088,65 @@ SEASTAR_THREAD_TEST_CASE(test_disk_level_rate_limiting) {
 // In a work-conserving scheduler, B should get close to the full disk
 // throughput since A barely uses any.  Without the fix, B is limited to
 // its proportional share (~9%).
+// A class with few shares on one shard must be able to take what a class
+// with many shares on another shard doesn't use
+SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_other_shard_leaves) {
+    internal::disk_config_params disk_config(1);
+
+    const size_t bw_limit = 50 << 20;  // 50 MB/s
+    constexpr size_t req_size = 4096;
+    // The high-share class issues one request every 2ms: 2 MB/s
+    const auto hi_period = std::chrono::milliseconds(2);
+    const size_t hi_bandwidth = req_size * 500;
+
+    internal::disk_params d;
+    d.read_bytes_rate = bw_limit;
+    d.write_bytes_rate = bw_limit;
+
+    // One io_group, the rate is per group, not per queue
+    auto io_config = disk_config.generate_config(d, 0, 1);
+    io_config.mountpoint = "cross-shard-demand-test";
+    // Both queues would register the same metrics, being on one shard
+    io_config.with_metrics = false;
+    io_queue_for_tests shard0(io_config);
+    io_queue_for_tests shard1(shard0.group);
+
+    auto sg_hi = create_scheduling_group("hi", 2000).get();
+    auto sg_lo = create_scheduling_group("lo", 100).get();
+    auto destroy_groups = defer([&] () noexcept {
+        destroy_scheduling_group(sg_lo).get();
+        destroy_scheduling_group(sg_hi).get();
+    });
+
+    background_drain drain({&shard0, &shard1}, std::chrono::microseconds(500));
+    auto stop = defer([&] () noexcept {
+        drain.stop().get();
+    });
+
+    // Shard 0: high shares, little to do
+    bool hi_keep_going = true;
+    auto hi_submitter = do_until([&hi_keep_going] { return !hi_keep_going; }, [&] {
+        return shard0.queue_request(sg_hi,
+            internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
+            internal::io_request::make_write(0, 0, nullptr, req_size, false),
+            nullptr, {}).then([&] (auto) {
+                return seastar::sleep(hi_period);
+            });
+    });
+
+    // Shard 1: low shares, as much as it can get. Split by shares alone
+    // it gets 100/2100 of the disk whenever the high-share class is
+    // active, which is often enough to leave it with ~37 MB/s; it must
+    // get what the high-share class leaves instead.
+    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 8, std::chrono::seconds(5), req_size).get().bandwidth();
+
+    hi_keep_going = false;
+    hi_submitter.get();
+
+    fmt::print("lo: {} MB/s, disk: {} MB/s, hi takes {} KB/s\n", bw_lo >> 20, bw_limit >> 20, hi_bandwidth >> 10);
+    BOOST_REQUIRE_GE(bw_lo, (bw_limit - hi_bandwidth) * 0.9);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_idle_class_does_not_waste_tokens) {
     internal::disk_config_params disk_config(1);
 
