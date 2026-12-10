@@ -2415,16 +2415,20 @@ reactor::fstatfs(int fd) noexcept {
 }
 
 future<std::filesystem::space_info>
-reactor::file_system_space(std::string_view pathname) noexcept {
+reactor::file_system_space(std::string_view pathname_view) noexcept {
+    auto pathname = fs::path(pathname_view);
     auto sr = co_await _thread_pool->submit<syscall_result_extra<std::filesystem::space_info>>(
-            internal::thread_pool_submit_reason::file_operation, [path = std::filesystem::path(pathname)] {
+            internal::thread_pool_submit_reason::file_operation, [&] {
         std::error_code ec;
-        auto si = std::filesystem::space(path, ec);
-        return wrap_syscall(ec.value(), si);
+        auto si = std::filesystem::space(pathname, ec);
+        // Unlike a system call, std::filesystem::space() doesn't report a
+        // failure by returning -1 and setting errno, but in ec, so we can't
+        // use wrap_syscall().
+        return syscall_result_extra<std::filesystem::space_info>(ec ? -1 : 0, ec.value(), si);
     });
     if (sr.failed()) {
         co_return coroutine::exception(
-          sr.make_fs_exception_ptr("std::filesystem::space failed", fs::path(pathname)));
+          sr.make_fs_exception_ptr("std::filesystem::space failed", pathname));
     }
     co_return sr.extra;
 }
