@@ -3517,6 +3517,11 @@ int reactor::do_run() {
         // keep running while it's active
     }
     _finished_running_tasks = true;
+    // Nothing polls the backend anymore, so let it destroy its AIO contexts
+    // now, on all the shards at once. Otherwise each would wait for its
+    // contexts when its reactor is destroyed, and shard 0's reactor is
+    // destroyed only after the other shards' threads have exited.
+    _backend->start_destroying_aio_contexts();
     _smp->arrive_at_event_loop_end();
     if (_id == 0) {
         _smp->join_all();
