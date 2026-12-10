@@ -24,13 +24,15 @@ Integration test for Seastar IO tracing via LTTng-UST.
 
 This script:
 1. Creates an LTTng userspace tracing session
-2. Enables seastar_io:* events with procname context
+2. Enables seastar_io:* and seastar_reactor:* events with procname context
 3. Runs io_tester with a config that produces distinct IO patterns per shard:
    - Shard 0: sequential reads, 4kB requests
    - Shard 1: random writes, 16kB requests
 4. Stops the session and reads back events via babeltrace2
 5. Verifies that:
    - All expected tracepoint types fired (queued, dispatched, completed)
+   - All the reactor's tracepoints fired (run_tasks_start, run_tasks_end,
+     task_start, task_end)
    - Event ordering is correct (queued → dispatched → completed)
    - Per-shard separation works: shard 0 events are reads with length=4096,
      shard 1 events are writes with length=16384
@@ -137,8 +139,9 @@ def main():
         # Create session
         run(['lttng', 'create', session_name, '--output', trace_dir])
 
-        # Enable all seastar_io tracepoints
+        # Enable all seastar_io and seastar_reactor tracepoints
         run(['lttng', 'enable-event', '-u', 'seastar_io:*'])
+        run(['lttng', 'enable-event', '-u', 'seastar_reactor:*'])
 
         # Add thread context for per-shard identification
         run(['lttng', 'add-context', '-u', '-t', 'vtid', '-t', 'procname'])
@@ -187,6 +190,18 @@ def main():
             print(f"Raw output ({len(events)} lines):", file=sys.stderr)
             for e in events[:20]:
                 print(f"  {e}", file=sys.stderr)
+            sys.exit(1)
+
+        # --- Check 1b: all the reactor's tracepoints fired ---
+        reactor_types = set()
+        for event in events:
+            if 'seastar_reactor:' in event:
+                reactor_types.add(event.split('seastar_reactor:')[1].split(':')[0])
+        expected_reactor = {'run_tasks_start', 'run_tasks_end', 'task_start', 'task_end'}
+        missing = expected_reactor - reactor_types
+        if missing:
+            print(f"FAIL: missing expected reactor event types: {missing}",
+                  file=sys.stderr)
             sys.exit(1)
 
         # --- Check 2: event ordering (queued → dispatched → completed) ---
