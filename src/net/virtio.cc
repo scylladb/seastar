@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <queue>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@
 #include <seastar/core/internal/pollable_fd.hh>
 #include <seastar/core/internal/poll.hh>
 #include "core/vla.hh"
+#include "virtio-tx.hh"
 #include <seastar/core/reactor.hh>
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/align.hh>
@@ -56,6 +58,8 @@ using namespace net;
 namespace virtio {
 
 using phys = uint64_t;
+
+static size_t config_ring_size(const virtio_options& opts);
 
 phys virt_to_phys(void* p) {
     return reinterpret_cast<uintptr_t>(p);
@@ -110,7 +114,10 @@ private:
 public:
     device(const virtio_options& opts, const program_options::value<std::string>& lro)
        : _features(setup_features(opts, lro))
-       {}
+    {
+        // Validate synchronously, before local queues are initialized on shards.
+        (void)config_ring_size(opts);
+    }
     ethernet_address hw_address() override {
         return { 0x12, 0x23, 0x34, 0x56, 0x67, 0x78 };
     }
@@ -574,7 +581,32 @@ qp::txq::post(circular_buffer<packet>& pb) {
 
     _packets.clear();
 
-    while (!pb.empty() && pb.front().nr_frags() + 1 <= _ring.available_descriptors().current()) {
+    while (!pb.empty()) {
+        auto& front = pb.front();
+        tx_packet_admission admission;
+        try {
+            admission = prepare_tx_packet(
+                    front, _ring.size(), _ring.available_descriptors().current());
+        } catch (const std::bad_alloc&) {
+            // Linearization may leave the packet unusable after allocation
+            // failure, so drop it rather than retrying it.
+            pb.pop_front();
+
+            // Publish packets staged before the failed packet so their
+            // descriptor reservations are released by normal completion.
+            if (!_packets.empty()) {
+                _ring.post(_packets.begin(), _packets.end());
+                _dev._stats.tx.good.update_frags_stats(nr_frags, bytes);
+                return _packets.size();
+            }
+            return 0;
+        }
+        if (admission.linearized) {
+            ++_dev._stats.tx.linearized;
+        }
+        if (!admission.ready) {
+            break;
+        }
         net_hdr_mrg vhdr = {};
         auto p = std::move(pb.front());
 
@@ -789,11 +821,10 @@ public:
 };
 
 static size_t config_ring_size(const virtio_options& opts) {
-    if (opts.event_index) {
-        return opts.virtio_ring_size.get_value();
-    } else {
-        return 256;
-    }
+    const auto ring_size = opts.event_index
+            ? opts.virtio_ring_size.get_value()
+            : 256;
+    return validate_ring_size(ring_size);
 }
 
 qp_vhost::qp_vhost(device *dev, const native_stack_options& opts)
