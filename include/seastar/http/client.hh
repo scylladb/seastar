@@ -107,6 +107,16 @@ class connection : public enable_shared_from_this<connection> {
     // too and thus the connection will be persistent by default. If the server
     // responds with older version, this flag will be dropped (see recv_reply())
     bool _persistent = true;
+    // The reason the connection can't carry another request, or null. make_request() fails when it is set.
+    const char* _no_more_requests = nullptr;
+    // Set to stop sending the request body: after an early error response, a failed read or an abort. Further
+    // writes of the body fail.
+    bool _stop_body = false;
+    // Set when a write of the request body failed because the server reset or closed the connection.
+    bool _connection_broken = false;
+    // Set when a request body was not sent whole, so that closing the connection doesn't flush what of it was
+    // left in the output buffer.
+    bool _body_cut = false;
 
 public:
     /**
@@ -123,8 +133,35 @@ public:
      * Sends the provided request to the server, and returns a future that will resolve
      * into the server response.
      *
-     * If the request was configured with the set_expects_continue() and the server replied
-     * early with some error code, this early reply will be returned back.
+     * If the request was configured with set_expects_continue() and the server answers with a
+     * final response instead of 100 Continue, that response is returned and the body is not sent.
+     *
+     * The response is watched for while the request body is sent (RFC 9112 section 9.5). If an
+     * error response (4xx or 5xx) arrives before the whole body was sent, for example because the
+     * server rejects the body as too large, the rest of the body is not sent: the body writer's
+     * next write that reaches the connection fails. Any other early response leaves the body to be
+     * sent whole. When the body was not sent whole, the connection is not reused, and can't carry
+     * another request either: later calls to make_request() fail. A body given as a string of up
+     * to 128 KiB is written at once, as nothing of it would be left to stop, and the response is
+     * read after it.
+     *
+     * When sending the body fails, an error response read before the write failed is returned. So
+     * is one that arrives after it, when the write failed because the server reset or closed the
+     * connection: the client then goes on reading until the connection ends. When reading the
+     * response failed first, as when the server closed the connection without answering, the error
+     * of the read is returned, whatever error the body writer reports. Otherwise the write error is
+     * returned, also after any other response, since the server may not have received the whole
+     * body. Over TLS, a session fails every read after a failed write, so only the part of the
+     * response body read by then can be read.
+     *
+     * An abort of a request made through client::make_request() with an abort source shuts the
+     * connection down both ways, which also ends a write of the body that waits for a server which
+     * neither reads nor closes: at once on plain TCP, and over TLS once the session's bye timeout
+     * has passed.
+     *
+     * Interim (1xx) responses that were not asked for are skipped. A 101 Switching Protocols is
+     * returned, and the connection can't carry another request after it: later calls to
+     * make_request() fail.
      *
      * The returned reply only contains the status and headers. To get the reply body the
      * caller should read it via the input_stream provided by the connection.in() method.
@@ -153,11 +190,20 @@ public:
     future<> close() noexcept;
 
 private:
+    // Which responses recv_reply() reads past.
+    enum class skip { interim, interim_but_continue };
+
     future<reply_ptr> do_make_request(const request& rq);
     future<> send_request_head(const request& rq);
     future<reply_ptr> maybe_wait_for_continue(const request& req);
     future<> write_body(const request& rq);
-    future<reply_ptr> recv_reply();
+    future<reply_ptr> send_body_and_recv_reply(const request& rq);
+    future<reply_ptr> recv_reply(skip what, bool in_skip_loop = false);
+    future<reply_ptr> recv_past_skipped(skip what);
+    future<reply_ptr> recv_final_reply();
+    // Keeps the connection from being reused or carrying another request, as its request body was not sent
+    // whole.
+    void mark_body_not_sent_whole() noexcept;
 
     void shutdown() noexcept;
 };
@@ -302,6 +348,9 @@ public:
      * Note that the handle callback should be prepared to be called more than once, because
      * client may restart the whole request processing in case server closes the connection
      * in the middle of operation
+     *
+     * The response is watched for while the request body is sent, and an error response that
+     * arrives early stops sending the body, see connection::make_request().
      */
     future<> make_request(request&& req, reply_handler&& handle, std::optional<reply::status_type>&& expected = std::nullopt, abort_source* as = nullptr);
 
@@ -320,6 +369,9 @@ public:
      * Note that the handle callback should be prepared to be called more than once, because
      * client may restart the whole request processing in case server closes the connection
      * in the middle of operation
+     *
+     * The response is watched for while the request body is sent, and an error response that
+     * arrives early stops sending the body, see connection::make_request().
      */
     future<> make_request(request&& req, reply_handler&& handle, const retry_strategy& strategy, std::optional<reply::status_type>&& expected = std::nullopt, abort_source* as = nullptr);
 
