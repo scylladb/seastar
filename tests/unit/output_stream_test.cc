@@ -20,11 +20,14 @@
  */
 
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/random.hh>
+#include <seastar/util/later.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <vector>
 #include <list>
@@ -392,6 +395,119 @@ SEASTAR_THREAD_TEST_CASE(test_memory_data_sink) {
     do_test_memory_data_sink<std::vector>();
     do_test_memory_data_sink<std::list>();
     do_test_memory_data_sink<std::deque>();
+}
+
+namespace {
+
+// A container that can only be appended to asynchronously
+struct gentle_buffers {
+    std::vector<temporary_buffer<char>> bufs;
+};
+
+future<> append_buffers_gently(gentle_buffers& c, std::span<temporary_buffer<char>> bufs) {
+    return do_for_each(bufs, [&c] (temporary_buffer<char>& buf) {
+        c.bufs.push_back(std::move(buf));
+        // Yield unconditionally, so the test doesn't depend on preemption
+        return yield();
+    });
+}
+
+// A container that fails after it yielded, with part of the buffers appended
+struct failing_gentle_buffers {
+    std::vector<temporary_buffer<char>> bufs;
+};
+
+future<> append_buffers_gently(failing_gentle_buffers& c, std::span<temporary_buffer<char>> bufs) {
+    c.bufs.push_back(std::move(bufs.front()));
+    co_await yield();
+    throw std::runtime_error("append failed");
+}
+
+// A container that can be appended to both ways
+struct gentle_or_not_buffers {
+    std::vector<temporary_buffer<char>> bufs;
+    unsigned sync_appends = 0;
+    unsigned gentle_appends = 0;
+};
+
+[[maybe_unused]] void append_buffers(gentle_or_not_buffers& c, std::span<temporary_buffer<char>> bufs) {
+    c.sync_appends++;
+    std::ranges::move(bufs, std::back_inserter(c.bufs));
+}
+
+future<> append_buffers_gently(gentle_or_not_buffers& c, std::span<temporary_buffer<char>> bufs) {
+    c.gentle_appends++;
+    std::ranges::move(bufs, std::back_inserter(c.bufs));
+    return make_ready_future<>();
+}
+
+std::vector<temporary_buffer<char>> make_numbered_buffers(unsigned count) {
+    std::vector<temporary_buffer<char>> bufs;
+    for (unsigned i = 0; i < count; i++) {
+        bufs.push_back(temporary_buffer<char>::copy_of(fmt::to_string(i)));
+    }
+    return bufs;
+}
+
+void check_numbered_buffers(const std::vector<temporary_buffer<char>>& bufs, unsigned count) {
+    BOOST_REQUIRE_EQUAL(bufs.size(), count);
+    for (unsigned i = 0; i < count; i++) {
+        BOOST_REQUIRE_EQUAL(internal::to_sstring<std::string>(bufs[i]), fmt::to_string(i));
+    }
+}
+
+}
+
+// basic_memory_data_sink appends with append_buffers_gently() when the container
+// has one. The caller of put() may release the span it passed once put() returns,
+// while append_buffers_gently() keeps working on the buffers after that.
+SEASTAR_THREAD_TEST_CASE(test_memory_data_sink_append_buffers_gently) {
+    gentle_buffers col;
+    auto s = data_sink(std::make_unique<util::basic_memory_data_sink<gentle_buffers>>(col));
+
+    auto bufs = make_numbered_buffers(3);
+    auto f = s.put(std::span<temporary_buffer<char>>(bufs));
+    BOOST_REQUIRE(!f.available());
+    BOOST_REQUIRE_LT(col.bufs.size(), 3);
+    // Overwrite the buffers before releasing them, so that reading them late shows
+    // up in the collected data also where no sanitizer is watching.
+    for (auto& buf : bufs) {
+        buf = temporary_buffer<char>::copy_of("released");
+    }
+    std::vector<temporary_buffer<char>>().swap(bufs);
+    f.get();
+
+    check_numbered_buffers(col.bufs, 3);
+    s.close().get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_memory_data_sink_append_buffers_gently_failure) {
+    failing_gentle_buffers col;
+    auto s = data_sink(std::make_unique<util::basic_memory_data_sink<failing_gentle_buffers>>(col));
+
+    auto bufs = make_numbered_buffers(3);
+    auto f = s.put(std::span<temporary_buffer<char>>(bufs));
+    BOOST_REQUIRE(!f.available());
+    std::vector<temporary_buffer<char>>().swap(bufs);
+    BOOST_REQUIRE_EXCEPTION(f.get(), std::runtime_error, [] (const std::runtime_error& e) {
+        return std::string_view(e.what()) == "append failed";
+    });
+
+    check_numbered_buffers(col.bufs, 1);
+    s.close().get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_memory_data_sink_prefers_append_buffers_gently) {
+    gentle_or_not_buffers col;
+    auto s = data_sink(std::make_unique<util::basic_memory_data_sink<gentle_or_not_buffers>>(col));
+
+    auto bufs = make_numbered_buffers(3);
+    s.put(std::span<temporary_buffer<char>>(bufs)).get();
+
+    BOOST_REQUIRE_EQUAL(col.gentle_appends, 1);
+    BOOST_REQUIRE_EQUAL(col.sync_appends, 0);
+    check_numbered_buffers(col.bufs, 3);
+    s.close().get();
 }
 
 #ifdef SEASTAR_DATA_SINK_PUT_DEBUG
