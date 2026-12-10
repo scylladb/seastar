@@ -910,7 +910,8 @@ details::family_filter_t details::make_family_filter(std::vector<details::name_f
  *
  * Metrics of the same family may be registered with different labels to aggregate
  * by, or with none, each is summed with the metrics aggregated by the same labels.
- * A metric_family_config that sets the labels for the family applies to all of them.
+ * A metric_family_config that sets the labels for the family applies to all of them,
+ * except to those whose labels a relabel_config sets.
  */
 class family_aggregator {
     // Each shard has its own copies of the lists, so compare them by value.
@@ -929,7 +930,12 @@ public:
     family_aggregator(const mi::metric_family_info& family, bool enabled)
         : _enabled(enabled) {
         if (family.aggregate_labels_from_config) {
+            // Normalized like the per-metric lists (see impl::internalize_aggregate_labels()),
+            // so metrics aggregated by the same labels are summed together, whichever
+            // setting the labels come from.
             _config_labels = family.aggregate_labels;
+            std::ranges::sort(*_config_labels);
+            _config_labels->erase(std::ranges::unique(*_config_labels).begin(), _config_labels->end());
         }
     }
     // Returns false if the metric is not aggregated and should be written as is.
@@ -937,7 +943,8 @@ public:
         if (!_enabled) {
             return false;
         }
-        const auto* labels = _config_labels ? &*_config_labels : series.aggregate_labels();
+        // The most specific setting wins: relabel_config, then metric_family_config, then registration.
+        const auto* labels = (_config_labels && !series.aggregate_labels_from_relabel()) ? &*_config_labels : series.aggregate_labels();
         if (!labels || labels->empty()) {
             return false;
         }

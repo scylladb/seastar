@@ -201,6 +201,12 @@ struct metric_info {
     // The labels the metric is aggregated by, nullptr if it is not aggregated.
     // Owned by the impl, see impl::internalize_aggregate_labels().
     const std::vector<std::string>* aggregate_labels = nullptr;
+    // The labels the metric was registered to be aggregated by, which aggregate_labels
+    // goes back to when no relabel_config sets them.
+    const std::vector<std::string>* registered_aggregate_labels = nullptr;
+    // Whether a relabel_config set aggregate_labels, which then takes precedence
+    // over a metric_family_config.
+    bool aggregate_labels_from_relabel = false;
 };
 
 class internalized_holder {
@@ -383,11 +389,13 @@ class metric_series_metadata {
     internalized_labels_ref _labels;
     skip_when_empty _should_skip_when_empty;
     const std::vector<std::string>* _aggregate_labels = nullptr;
+    bool _aggregate_labels_from_relabel = false;
 public:
     metric_series_metadata() = default;
     metric_series_metadata(internalized_labels_ref labels, skip_when_empty should_skip_when_empty,
-            const std::vector<std::string>* aggregate_labels = nullptr)
-        : _labels(std::move(labels)), _should_skip_when_empty(should_skip_when_empty), _aggregate_labels(aggregate_labels) {
+            const std::vector<std::string>* aggregate_labels = nullptr, bool aggregate_labels_from_relabel = false)
+        : _labels(std::move(labels)), _should_skip_when_empty(should_skip_when_empty), _aggregate_labels(aggregate_labels)
+        , _aggregate_labels_from_relabel(aggregate_labels_from_relabel) {
     }
 
     metric_series_metadata(const metric_series_metadata&) = delete;
@@ -404,9 +412,15 @@ public:
         return _should_skip_when_empty;
     }
 
-    // The labels the metric was registered to be aggregated by, nullptr if none.
+    // The labels the metric is aggregated by, nullptr if none.
     const std::vector<std::string>* aggregate_labels() const {
         return _aggregate_labels;
+    }
+
+    // Whether a relabel_config set aggregate_labels(), which then takes precedence
+    // over a metric_family_config.
+    bool aggregate_labels_from_relabel() const {
+        return _aggregate_labels_from_relabel;
     }
 };
 

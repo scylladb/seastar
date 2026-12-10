@@ -24,12 +24,16 @@
 #include <seastar/core/metrics_api.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/prometheus.hh>
+#include <seastar/core/relabel_config.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
 
 #include "core/prometheus-impl.hh"
 #include "memory-data-sink.hh"
 
+#include <algorithm>
+#include <ranges>
 #include <sstream>
 #include <string_view>
 
@@ -511,6 +515,148 @@ SEASTAR_TEST_CASE(test_counter_aggregated_by_reordered_labels) {
         R"(seastar_group_1_metric{shard="0"} 246)" "\n";
     BOOST_REQUIRE_MESSAGE(expected == actual,
         fmt::format("actual output doesn't match expected\nexpected output:\n{}\nactual output:\n{}", expected, actual));
+}
+
+// Registers the "metric" family with two metrics of each kind, none aggregated.
+static void add_metrics_of_two_kinds(sm::metric_groups& metrics) {
+    sm::label id("id");
+    sm::label kind("kind");
+    metrics.add_group("group-1", {
+        sm::make_counter("metric", sm::description("metric description"), {id("a"), kind("x")}, [] { return 123; }),
+        sm::make_counter("metric", sm::description("metric description"), {id("b"), kind("x")}, [] { return 123; }),
+        sm::make_counter("metric", sm::description("metric description"), {id("c"), kind("y")}, [] { return 123; }),
+        sm::make_counter("metric", sm::description("metric description"), {id("d"), kind("y")}, [] { return 123; }),
+    });
+}
+
+// Compares the lines of the output in any order: aggregated values come in no particular order.
+static void check_aggregated_text(std::string_view what, std::string_view expected, const std::string& actual) {
+    auto sorted_lines = [] (std::string_view text) {
+        std::vector<std::string_view> lines;
+        for (auto line : std::views::split(text, '\n')) {
+            lines.emplace_back(line.begin(), line.end());
+        }
+        std::ranges::sort(lines);
+        return lines;
+    };
+    BOOST_REQUIRE_MESSAGE(sorted_lines(expected) == sorted_lines(actual),
+        fmt::format("{}: actual output doesn't match expected\nexpected output:\n{}\nactual output:\n{}", what, expected, actual));
+}
+
+// A relabel_config aggregates the metrics it matches, and the others of the family
+// stay as they were registered. Removing the rule restores the registered aggregation.
+SEASTAR_TEST_CASE(test_relabel_aggregates_some_metrics_of_a_family) {
+    co_await smp::invoke_on_all([] {
+        remove_existing_metrics();
+    });
+
+    sm::metric_groups test_metrics;
+    add_metrics_of_two_kinds(test_metrics);
+
+    std::vector<sm::relabel_config> rl(1);
+    rl[0].source_labels = {"kind"};
+    rl[0].expr = "y";
+    rl[0].action = sm::relabel_config::relabel_action::aggregate_labels;
+    rl[0].aggregate_labels = {"id"};
+    co_await sm::set_relabel_configs(rl);
+
+    check_aggregated_text("with the rule",
+        R"(# HELP seastar_group_1_metric metric description)" "\n"
+        R"(# TYPE seastar_group_1_metric counter)" "\n"
+        R"(seastar_group_1_metric{id="a",kind="x",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{id="b",kind="x",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{kind="y",shard="0"} 246)" "\n",
+        co_await prometheus_test_fixture::write_aggregated_text());
+
+    co_await sm::set_relabel_configs({});
+
+    check_aggregated_text("without the rule",
+        R"(# HELP seastar_group_1_metric metric description)" "\n"
+        R"(# TYPE seastar_group_1_metric counter)" "\n"
+        R"(seastar_group_1_metric{id="a",kind="x",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{id="b",kind="x",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{id="c",kind="y",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{id="d",kind="y",shard="0"} 123)" "\n",
+        co_await prometheus_test_fixture::write_aggregated_text());
+}
+
+// A relabel_config takes precedence over a metric_family_config: here it keeps the
+// metrics it matches from being aggregated, while the family config aggregates the
+// others. Removing the rule hands them back to the family config.
+SEASTAR_TEST_CASE(test_relabel_aggregation_overrides_family_config) {
+    co_await smp::invoke_on_all([] {
+        remove_existing_metrics();
+    });
+
+    sm::metric_groups test_metrics;
+    add_metrics_of_two_kinds(test_metrics);
+
+    std::vector<sm::metric_family_config> fc(1);
+    fc[0].regex_name = ".*metric";
+    fc[0].aggregate_labels = {"id"};
+    sm::set_metric_family_configs(fc);
+    auto reset_family_configs = defer([] () noexcept {
+        sm::set_metric_family_configs({});
+    });
+
+    std::vector<sm::relabel_config> rl(1);
+    rl[0].source_labels = {"kind"};
+    rl[0].expr = "y";
+    rl[0].action = sm::relabel_config::relabel_action::aggregate_labels;
+    co_await sm::set_relabel_configs(rl);
+
+    check_aggregated_text("with the rule",
+        R"(# HELP seastar_group_1_metric metric description)" "\n"
+        R"(# TYPE seastar_group_1_metric counter)" "\n"
+        R"(seastar_group_1_metric{id="c",kind="y",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{id="d",kind="y",shard="0"} 123)" "\n"
+        R"(seastar_group_1_metric{kind="x",shard="0"} 246)" "\n",
+        co_await prometheus_test_fixture::write_aggregated_text());
+
+    co_await sm::set_relabel_configs({});
+
+    check_aggregated_text("without the rule",
+        R"(# HELP seastar_group_1_metric metric description)" "\n"
+        R"(# TYPE seastar_group_1_metric counter)" "\n"
+        R"(seastar_group_1_metric{kind="x",shard="0"} 246)" "\n"
+        R"(seastar_group_1_metric{kind="y",shard="0"} 246)" "\n",
+        co_await prometheus_test_fixture::write_aggregated_text());
+}
+
+// Metrics aggregated by the same labels are summed together, whether the labels come
+// from a metric_family_config or from a relabel_config, and in whatever order they
+// are listed.
+SEASTAR_TEST_CASE(test_relabel_and_family_config_aggregate_by_the_same_labels) {
+    co_await smp::invoke_on_all([] {
+        remove_existing_metrics();
+    });
+
+    sm::metric_groups test_metrics;
+    add_metrics_of_two_kinds(test_metrics);
+
+    std::vector<sm::metric_family_config> fc(1);
+    fc[0].regex_name = ".*metric";
+    fc[0].aggregate_labels = {"kind", "id"};
+    sm::set_metric_family_configs(fc);
+    auto reset_family_configs = defer([] () noexcept {
+        sm::set_metric_family_configs({});
+    });
+
+    std::vector<sm::relabel_config> rl(1);
+    rl[0].source_labels = {"kind"};
+    rl[0].expr = "y";
+    rl[0].action = sm::relabel_config::relabel_action::aggregate_labels;
+    rl[0].aggregate_labels = {"id", "kind"};
+    co_await sm::set_relabel_configs(rl);
+
+    auto actual = co_await prometheus_test_fixture::write_aggregated_text();
+    co_await sm::set_relabel_configs({});
+
+    check_aggregated_text("same labels",
+        R"(# HELP seastar_group_1_metric metric description)" "\n"
+        R"(# TYPE seastar_group_1_metric counter)" "\n"
+        R"(seastar_group_1_metric{shard="0"} 492)" "\n",
+        actual);
 }
 
 SEASTAR_TEST_CASE(test_label_value_escaping) {
