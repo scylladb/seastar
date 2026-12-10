@@ -108,6 +108,8 @@ class connection : public enable_shared_from_this<connection> {
     // responds with older version, this flag will be dropped (see recv_reply())
     bool _persistent = true;
 
+    static future<> wait_input_shutdown_in_default_group(connected_socket& fd, shared_ptr<connection> me);
+
 public:
     /**
      * \brief Create an http connection
@@ -219,6 +221,8 @@ private:
                                  abort_source* as);
 
     future<> do_make_request(connection& con, const request& req, reply_handler& handle, abort_source*, std::optional<reply::status_type> expected);
+    static input_stream<char> make_body_stream(connection& con, const request& req, reply& rep);
+    future<> drain_reply(connection& con, const reply& rep, std::exception_ptr ex) const;
 
 public:
     /**
@@ -302,6 +306,14 @@ public:
      * Note that the handle callback should be prepared to be called more than once, because
      * client may restart the whole request processing in case server closes the connection
      * in the middle of operation
+     *
+     * Whether the handler succeeds or fails, and when the status is not the expected one, the
+     * client skips what is left of a reply body of known length, up to the limit given to the
+     * constructor, on a connection that can be reused, and keeps it for the next request if the
+     * skip succeeds. The returned future resolves, or fails, only after that skip, so it waits
+     * for those bytes to arrive. A longer remainder, or one of unknown length, closes the
+     * connection instead. If that skip fails after the handler succeeded, an abort included, the
+     * request still succeeds and only the connection is closed.
      */
     future<> make_request(request&& req, reply_handler&& handle, std::optional<reply::status_type>&& expected = std::nullopt, abort_source* as = nullptr);
 

@@ -82,10 +82,32 @@ public:
 
     virtual future<temporary_buffer<char>> skip(uint64_t n) override {
         uint64_t skip_bytes = std::min(n, _remaining_bytes);
-        _remaining_bytes -= skip_bytes;
-        return _inp.skip(skip_bytes).then([] {
+        return _inp.skip(skip_bytes).then([this, skip_bytes] {
+            _remaining_bytes -= skip_bytes;
             return temporary_buffer<char>();
         });
+    }
+
+    virtual future<> close() override {
+        return make_ready_future<>();
+    }
+};
+
+/*
+ * An input_stream wrapper for a reply body that has neither Content-Length nor
+ * "chunked" encoding, so it runs until the server closes the connection
+ * (RFC 9112, section 6.3). Such a connection is never reused, so nothing needs
+ * to know how much of the body is left.
+ * */
+class close_delimited_source_impl : public data_source_impl {
+    input_stream<char>& _inp;
+public:
+    explicit close_delimited_source_impl(input_stream<char>& inp)
+        : _inp(inp) {
+    }
+
+    virtual future<temporary_buffer<char>> get() override {
+        return _inp.read();
     }
 
     virtual future<> close() override {
