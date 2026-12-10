@@ -2822,7 +2822,8 @@ void shuffle(task*& t, circular_buffer<task*>& q) {
     std::swap(to_swap, t);
 }
 #else
-void shuffle(task*&, circular_buffer<task*>&) {
+template <typename Queue>
+void shuffle(task*&, Queue&) {
 }
 #endif
 

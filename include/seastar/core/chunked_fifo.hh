@@ -65,9 +65,9 @@ namespace seastar {
 //
 // Unlike std::deque<> or circular_buffer<>, chunked_fifo only provides the
 // operations needed by std::queue, i.e.,: empty(), size(), front(), back(),
-// push_back() and pop_front(). For simplicity, we do *not* implement other
-// possible operations, like inserting or deleting elements from the "wrong"
-// side of the queue or from the middle, nor random-access to items in the
+// push_back() and pop_front(), plus push_front(). For simplicity, we do *not*
+// implement other possible operations, like deleting elements from the back
+// of the queue or from the middle, nor random-access to items in the
 // middle of the queue. However, chunked_fifo does allow iterating over all
 // of the queue's elements without popping them, a feature which std::queue
 // is missing.
@@ -160,11 +160,12 @@ private:
     private:
         using chunk_t = std::conditional_t<IsConst, const chunk, chunk>;
         chunk_t* _chunk = nullptr;
-        size_t _item_index = 0;
+        // Same type as chunk::begin and chunk::end, so it wraps with them.
+        unsigned _item_index = 0;
 
     protected:
         inline explicit basic_iterator(chunk_t* c) noexcept;
-        inline basic_iterator(chunk_t* c, size_t item_index) noexcept;
+        inline basic_iterator(chunk_t* c, unsigned item_index) noexcept;
 
     public:
         basic_iterator() noexcept = default;
@@ -194,6 +195,12 @@ public:
     inline bool operator==(const chunked_fifo& rhs) const;
     inline void push_back(const T& data);
     inline void push_back(T&& data);
+    // Add an element before the current front element, so that the next
+    // pop_front() removes it. Like push_back(), it is O(1) and allocates
+    // at most one chunk. If the chunk allocation or the copy or move of
+    // data throws, the exception propagates and the fifo is unchanged.
+    inline void push_front(const T& data);
+    inline void push_front(T&& data);
     T& back() noexcept;
     const T& back() const noexcept;
     template <typename... A>
@@ -227,9 +234,12 @@ public:
     inline const_iterator cend() const noexcept;
 private:
     void back_chunk_new();
+    void front_chunk_new();
     void front_chunk_delete() noexcept;
     inline void ensure_room_back();
     void undo_room_back() noexcept;
+    inline void ensure_room_front();
+    void undo_room_front() noexcept;
     static inline size_t mask(size_t idx) noexcept;
 
 };
@@ -243,7 +253,7 @@ chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::bas
 template <typename T, size_t items_per_chunk, size_t save_free_chunks>
 template <bool IsConst>
 inline
-chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::basic_iterator(chunk_t* c, size_t item_index) noexcept : _chunk(c), _item_index(item_index) {
+chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::basic_iterator(chunk_t* c, unsigned item_index) noexcept : _chunk(c), _item_index(item_index) {
 }
 
 template <typename T, size_t items_per_chunk, size_t save_free_chunks>
@@ -519,6 +529,76 @@ chunked_fifo<T, items_per_chunk, save_free_chunks>::push_back(T&& data) {
         throw;
     }
     ++_back_chunk->end;
+}
+
+template <typename T, size_t items_per_chunk, size_t save_free_chunks>
+void
+chunked_fifo<T, items_per_chunk, save_free_chunks>::front_chunk_new() {
+    chunk* c;
+    if (_free_chunks) {
+        c = _free_chunks;
+        _free_chunks = _free_chunks->next;
+        --_nfree_chunks;
+    } else {
+        c = new chunk;
+    }
+    c->next = _front_chunk;
+    c->begin = 0;
+    c->end = 0;
+    _front_chunk = c;
+    if (_back_chunk == nullptr) {
+        _back_chunk = c;
+    }
+    _nchunks++;
+}
+
+template <typename T, size_t items_per_chunk, size_t save_free_chunks>
+inline void
+chunked_fifo<T, items_per_chunk, save_free_chunks>::ensure_room_front() {
+    // A new front chunk is only added before a full chunk, so all middle
+    // chunks stay full, as size() requires.
+    if (_front_chunk == nullptr || _front_chunk->size() == items_per_chunk) {
+        front_chunk_new();
+    }
+}
+
+template <typename T, size_t items_per_chunk, size_t save_free_chunks>
+void
+chunked_fifo<T, items_per_chunk, save_free_chunks>::undo_room_front() noexcept {
+    // Remove the empty chunk that ensure_room_front() added.
+    if (_front_chunk->begin == _front_chunk->end) {
+        front_chunk_delete();
+    }
+}
+
+template <typename T, size_t items_per_chunk, size_t save_free_chunks>
+inline void
+chunked_fifo<T, items_per_chunk, save_free_chunks>::push_front(const T& data) {
+    ensure_room_front();
+    // begin is unsigned and can wrap below zero. mask() and end - begin
+    // stay correct because items_per_chunk is a power of two.
+    auto p = &_front_chunk->items[mask(_front_chunk->begin - 1)].data;
+    try {
+        new(p) T(data);
+    } catch(...) {
+        undo_room_front();
+        throw;
+    }
+    --_front_chunk->begin;
+}
+
+template <typename T, size_t items_per_chunk, size_t save_free_chunks>
+inline void
+chunked_fifo<T, items_per_chunk, save_free_chunks>::push_front(T&& data) {
+    ensure_room_front();
+    auto p = &_front_chunk->items[mask(_front_chunk->begin - 1)].data;
+    try {
+        new(p) T(std::move(data));
+    } catch(...) {
+        undo_room_front();
+        throw;
+    }
+    --_front_chunk->begin;
 }
 
 template <typename T, size_t items_per_chunk, size_t save_free_chunks>
