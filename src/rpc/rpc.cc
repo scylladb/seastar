@@ -1492,7 +1492,7 @@ future<> server::stop() {
 
 [[noreturn]] void client_info::report_missing_auxiliary(const sstring& key) const {
     server.abort_connection(conn_id);
-    auto msg = format("missing auxiliary data '{}' on connection {}", key, conn_id);
+    auto msg = seastar::format("missing auxiliary data '{}' on connection {}", key, conn_id);
     auto it = server._conns.find(conn_id);
     if (it != server._conns.end()) {
         it->second->get_logger()(*this, log_level::warn, msg);
