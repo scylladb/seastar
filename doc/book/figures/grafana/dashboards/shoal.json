@@ -1,0 +1,38 @@
+{
+  "uid": "shoal",
+  "title": "Shoal",
+  "schemaVersion": 41,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Calls per second",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 14},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(shoal_commands_calls{command=~\"get|set\"}[15s])",
+          "legendFormat": "{{command}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "min": 0, "custom": {"lineWidth": 2}},
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "get"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "#1f60c4"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byName", "options": "set"},
+            "properties": [
+              {"id": "color", "value": {"mode": "fixed", "fixedColor": "#ff9830"}},
+              {"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [10, 6]}}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
