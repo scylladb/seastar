@@ -103,6 +103,9 @@ protected:
             uint32_t disk_write_dma_alignment,
             uint32_t disk_overwrite_dma_alignment,
             nowait_mode nowait_works, bool durable, bool aio_fdatasync);
+    // Performs FICLONERANGE into this file, returning the end offset of the
+    // cloned range in this file.
+    future<uint64_t> do_clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept;
 public:
     virtual ~posix_file_impl() override;
     future<> flush() noexcept override;
@@ -116,6 +119,7 @@ public:
     future<int> fcntl_short(int op, uintptr_t arg) noexcept override;
     virtual future<> allocate(uint64_t position, uint64_t length) noexcept override;
     future<file_mapping> mmap(size_t length, mmap_prot prot, mmap_private priv, size_t offset) noexcept override;
+    future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept override;
     future<uint64_t> size() noexcept override;
     // close() never fails. It just reports errors and swallows them.
     // The user must call flush() first if they care aout stable storage semantics.
@@ -214,6 +218,7 @@ class append_challenged_posix_file_impl final : public posix_file_impl, public e
         truncate,
         flush,
         allocate,
+        clone_range,
     };
     struct op {
         opcode type;
@@ -286,6 +291,7 @@ public:
     future<> truncate(uint64_t length) noexcept override;
     future<uint64_t> size() noexcept override;
     virtual future<> allocate(uint64_t position, uint64_t length) noexcept override;
+    future<> clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept override;
     future<> close() noexcept override;
 
     friend class testing::append_challenged_posix_file_test;
