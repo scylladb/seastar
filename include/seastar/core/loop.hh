@@ -581,8 +581,10 @@ parallel_for_each(Iterator begin, Sentinel end, Func&& func) noexcept {
     //   - available, not failed: do nothing
     //   - available, failed: collect exception in ex
     //   - not available: collect in s (allocating it if needed)
+    // func is called as an lvalue, once per element: a by-value explicit object
+    // parameter (a `this auto` lambda) is copied into each invocation.
     while (begin != end) {
-        auto f = futurize_invoke(std::forward<Func>(func), *begin);
+        auto f = futurize_invoke(func, *begin);
         ++begin;
         memory::scoped_critical_alloc_section _;
         if (!f.available() || f.failed()) {
