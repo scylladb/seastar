@@ -55,6 +55,11 @@ void set_routes(routes& r) {
         obj.array_var = vec123;
         obj.chunked_array_var = vec123;
 
+        json::chunked_string chunked;
+        chunked.append(temporary_buffer<char>::copy_of("chunked \""));
+        chunked.append(temporary_buffer<char>::copy_of("string\""));
+        obj.chunked_string_var = chunked;
+
         auto use_streaming = req.get_query_param("use_streaming");
 
         if (use_streaming != "false" && use_streaming != "true") {

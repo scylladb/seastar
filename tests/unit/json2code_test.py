@@ -87,6 +87,11 @@ class TestJson2Code(unittest.TestCase):
         self.assertEqual(response['array_var'], expected)
         self.assertEqual(response['chunked_array_var'], expected)
 
+    def test_chunked_string(self):
+        response = self._do_query('x', 'x', 'VAL2')
+
+        self.assertEqual(response['chunked_string_var'], 'chunked "string"')
+
     def _do_query(self, var1: str, var2: str, query_enum: str):
         def query(streaming: bool = False):
             params = urllib.parse.urlencode({
