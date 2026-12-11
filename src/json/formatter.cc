@@ -62,14 +62,9 @@ static bool needs_escaping(const string_view& str) {
     });
 }
 
-static sstring string_view_to_json(const string_view& str) {
-    if (!needs_escaping(str)) {
-        return seastar::format("\"{}\"", str);
-    }
-
-    ostringstream oss;
+// Writes the string with json escapes, without the surrounding quotes.
+static void write_escaped(ostream& oss, string_view str) {
     oss << std::hex << std::uppercase << std::setfill('0');
-    oss.put('"');
     for (char c : str) {
         switch (c) {
         case '"':
@@ -102,6 +97,16 @@ static sstring string_view_to_json(const string_view& str) {
             break;
         }
     }
+}
+
+static sstring string_view_to_json(const string_view& str) {
+    if (!needs_escaping(str)) {
+        return seastar::format("\"{}\"", str);
+    }
+
+    ostringstream oss;
+    oss.put('"');
+    write_escaped(oss, str);
     oss.put('"');
     return oss.str();
 }
