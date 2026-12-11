@@ -47,9 +47,10 @@ static size_t find_end_param(const sstring& url, size_t ind, bool entire_path) {
 
 size_t param_matcher::match(const sstring& url, size_t ind, parameters& param) {
     size_t last = find_end_param(url, ind, _entire_path);
-    if (last == ind) {
+    if (last == ind || (!_entire_path && last == ind + 1)) {
         /*
-         * empty parameter allows only for the case of entire_path
+         * empty parameter allows only for the case of entire_path,
+         * a bare '/' is an empty path segment
          */
         if (_entire_path) {
             param.set(_name, "");

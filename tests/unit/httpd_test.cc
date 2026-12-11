@@ -92,48 +92,6 @@ SEASTAR_TEST_CASE(test_reply)
     return make_ready_future<>();
 }
 
-SEASTAR_TEST_CASE(test_str_matcher)
-{
-
-    str_matcher m("/hello");
-    parameters param;
-    BOOST_REQUIRE_EQUAL(m.match("/abc/hello", 4, param), 10u);
-    return make_ready_future<>();
-}
-
-SEASTAR_TEST_CASE(test_param_matcher)
-{
-
-    param_matcher m("param");
-    parameters param;
-    BOOST_REQUIRE_EQUAL(m.match("/abc/hello", 4, param), 10u);
-    BOOST_REQUIRE_EQUAL(param.path("param"), "/hello");
-    BOOST_REQUIRE_EQUAL(param.get_decoded_param("param"), "hello");
-    return make_ready_future<>();
-}
-
-SEASTAR_TEST_CASE(test_match_rule)
-{
-
-    parameters param;
-    handl* h = new handl();
-    match_rule mr(h);
-    mr.add_str("/hello").add_param("param");
-    httpd::handler_base* res = mr.get("/hello/val1", param);
-    BOOST_REQUIRE_EQUAL(res, h);
-    BOOST_REQUIRE_EQUAL(param.get_decoded_param("param"), "val1");
-    res = mr.get("/hell/val1", param);
-    httpd::handler_base* nl = nullptr;
-    BOOST_REQUIRE_EQUAL(res, nl);
-
-    // Test that URL decoding happens correctly on the path part of
-    // the URL. Reproduces issue #725.
-    res = mr.get("/hello/hello%21hi", param);
-    BOOST_REQUIRE_EQUAL(param.get_decoded_param("param"), "hello!hi");
-
-    return make_ready_future<>();
-}
-
 SEASTAR_TEST_CASE(test_match_rule_order)
 {
     parameters param;
@@ -422,51 +380,6 @@ SEASTAR_THREAD_TEST_CASE(test_directory_handler_path_traversal) {
     }
 }
 
-SEASTAR_TEST_CASE(test_routes) {
-    handl* h1 = new handl();
-    handl* h2 = new handl();
-    routes route;
-    route.add(operation_type::GET, url("/api").remainder("path"), h1);
-    route.add(operation_type::GET, url("/"), h2);
-    std::unique_ptr<http::request> req = std::make_unique<http::request>();
-    std::unique_ptr<http::reply> rep = std::make_unique<http::reply>();
-
-    auto f1 =
-            route.handle("/api", std::move(req), std::move(rep)).then(
-                    [] (std::unique_ptr<http::reply> rep) {
-                        BOOST_REQUIRE_EQUAL((int )rep->_status, (int )http::reply::status_type::ok);
-                    });
-    req.reset(new http::request);
-    rep.reset(new http::reply);
-
-    auto f2 =
-            route.handle("/", std::move(req), std::move(rep)).then(
-                    [] (std::unique_ptr<http::reply> rep) {
-                        BOOST_REQUIRE_EQUAL((int )rep->_status, (int )http::reply::status_type::ok);
-                    });
-    req.reset(new http::request);
-    rep.reset(new http::reply);
-    auto f3 =
-            route.handle("/api/abc", std::move(req), std::move(rep)).then(
-                    [] (std::unique_ptr<http::reply> rep) {
-                    });
-    req.reset(new http::request);
-    rep.reset(new http::reply);
-    auto f4 =
-            route.handle("/ap", std::move(req), std::move(rep)).then(
-                    [] (std::unique_ptr<http::reply> rep) {
-                        BOOST_REQUIRE_EQUAL((int )rep->_status,
-                                            (int )http::reply::status_type::not_found);
-                    });
-    return when_all(std::move(f1), std::move(f2), std::move(f3), std::move(f4))
-            .then([] (std::tuple<future<>, future<>, future<>, future<>> fs) {
-        std::get<0>(fs).get();
-        std::get<1>(fs).get();
-        std::get<2>(fs).get();
-        std::get<3>(fs).get();
-    });
-}
-
 SEASTAR_THREAD_TEST_CASE(test_text_route) {
     routes route;
     route.add(operation_type::GET, url("/hello"), new function_handler([](const_req req) {
@@ -479,75 +392,6 @@ SEASTAR_THREAD_TEST_CASE(test_text_route) {
     BOOST_CHECK_EQUAL((int )reply->_status, (int )http::reply::status_type::ok);
     BOOST_CHECK_EQUAL(reply->_headers["Content-Type"], "text/plain");
     BOOST_CHECK_EQUAL(reply->_content, "hello, you");
-}
-
-SEASTAR_TEST_CASE(test_json_path) {
-    shared_ptr<bool> res1 = make_shared<bool>(false);
-    shared_ptr<bool> res2 = make_shared<bool>(false);
-    shared_ptr<bool> res3 = make_shared<bool>(false);
-    shared_ptr<bool> res4 = make_shared<bool>(false);
-    shared_ptr<routes> route = make_shared<routes>();
-    path_description path1("/my/path",GET,"path1",
-        {{"param1", path_description::url_component_type::PARAM}
-        ,{"/text", path_description::url_component_type::FIXED_STRING}},{});
-    path_description path2("/my/path",GET,"path2",
-            {{"param1", path_description::url_component_type::PARAM}
-            ,{"param2", path_description::url_component_type::PARAM}},{});
-    path_description path3("/my/path",GET,"path3",
-            {{"param1", path_description::url_component_type::PARAM}
-            ,{"param2", path_description::url_component_type::PARAM_UNTIL_END_OF_PATH}},{});
-    path_description path4("/double/encoded",GET,"path4",
-            {{"param1", path_description::url_component_type::PARAM_UNTIL_END_OF_PATH}},{});
-
-    path1.set(*route, [res1] (const_req req) {
-        (*res1) = true;
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param1"), "value1");
-        return "";
-    });
-
-    path2.set(*route, [res2] (const_req req) {
-        (*res2) = true;
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param1"), "value4+value4 value4");
-
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param2"), "text4+text4");
-        return "";
-    });
-
-    path3.set(*route, [res3] (const_req req) {
-        (*res3) = true;
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param1"), "value3");
-
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param2"), "text2/text3");
-        return "";
-    });
-
-    path4.set(*route, [res4] (const_req req) {
-        (*res4) = true;
-        BOOST_REQUIRE_EQUAL(req.get_path_param("param1"), "example%20");
-        return "";
-    });
-
-    auto check_handler = [route](auto raw_url, auto res) {
-        http::request req;
-        req._url = raw_url;
-        sstring url = req.parse_query_param();
-        return route->handle(url, std::make_unique<http::request>(), std::make_unique<http::reply>()).then([res, route] (auto f) {
-            BOOST_REQUIRE_EQUAL(*res, true);
-        });
-    };
-
-    auto f1 = check_handler("/my/path/value1/text", res1);
-    auto f2 = check_handler("/my/path/value4+value4%20value4/text4%2Btext4", res2);
-    auto f3 = check_handler("/my/path/value3/text2/text3", res3);
-    auto f4 = check_handler("/double/encoded/example%2520", res4);
-
-    return when_all(std::move(f1), std::move(f2), std::move(f3), std::move(f4))
-                .then([] (auto fs) {
-            std::get<0>(fs).get();
-            std::get<1>(fs).get();
-            std::get<2>(fs).get();
-            std::get<3>(fs).get();
-    });
 }
 
 SEASTAR_TEST_CASE(test_match_rule_order_with_param) {
@@ -568,6 +412,242 @@ SEASTAR_TEST_CASE(test_match_rule_order_with_param) {
     BOOST_REQUIRE_EQUAL(route.get_handler(GET, "/ward", param), h3); // ATTN: it's NOT h4
 
     return make_ready_future<>();
+}
+
+// Checks routing of all urls up to some size against all rules up to some
+// size, registered via every API that can express the rule. The expected
+// outcome is computed by a model that works on path segments, so that an
+// url like "/ab/a/" is the list of segments {"ab", "a", ""}
+SEASTAR_THREAD_TEST_CASE(test_path_params) {
+    enum class part {
+        root,   // "/" string, only as the sole part of a rule
+        fixed,  // "/ab" string
+        fixed_slash, // "/ab/" string, only as the last part of a rule
+        param,  // parameter that matches a single path segment
+        rest,   // parameter that matches until the end of the path
+    };
+    using shape = std::vector<part>;
+    using segments = std::vector<sstring>;
+    static constexpr size_t max_rule_parts = 3;
+    static constexpr size_t max_url_segments = 6;
+    static const sstring fixed_str = "ab";
+
+    // Url segments. Each one relates to the fixed string differently:
+    // empty, a prefix of it, equal to it, and starting with it. The last one
+    // is percent-encoded and decodes to "ab%21", not "ab!", if decoded once
+    static const sstring encoded_segment = "ab%2521";
+    static const std::map<sstring, sstring> segment_values = {
+        { "",               "" },
+        { "a",              "a" },
+        { "ab",             "ab" },
+        { encoded_segment,  "ab%21" },
+    };
+
+    auto param_name = [] (size_t idx) { return fmt::format("p{}", idx); };
+
+    auto describe = [] (const shape& sh) {
+        sstring ret;
+        for (auto p : sh) {
+            ret += p == part::root ? "/" : p == part::fixed ? "/ab" : p == part::fixed_slash ? "/ab/"
+                    : p == part::param ? "/{param}" : "/{rest...}";
+        }
+        return ret;
+    };
+
+    // All shapes of up to max_rule_parts parts, the rest parameter and the
+    // fixed string with trailing slash can only be the last part
+    std::vector<shape> shapes = { { part::root } };
+    std::function<void(shape)> gen_shapes = [&] (shape sh) {
+        if (sh.size() == max_rule_parts) {
+            return;
+        }
+        for (auto p : { part::rest, part::fixed_slash }) {
+            auto last = sh;
+            last.push_back(p);
+            shapes.push_back(std::move(last));
+        }
+        for (auto p : { part::fixed, part::param }) {
+            auto next = sh;
+            next.push_back(p);
+            shapes.push_back(next);
+            gen_shapes(std::move(next));
+        }
+    };
+    gen_shapes({});
+
+    // All urls of up to max_url_segments segments. An empty segment makes
+    // a double slash in the middle of the url or a trailing slash at its end.
+    // The encoded segment is only used as the last one, it's enough to check
+    // both decoding and its relation to the fixed string
+    std::vector<segments> urls;
+    std::function<void(segments)> gen_urls = [&] (segments segs) {
+        if (segs.size() == max_url_segments) {
+            return;
+        }
+        for (auto&& seg : segment_values | std::views::keys) {
+            auto next = segs;
+            next.push_back(seg);
+            urls.push_back(next);
+            if (seg != encoded_segment) {
+                gen_urls(std::move(next));
+            }
+        }
+    };
+    gen_urls({});
+
+    // Reports a matched parameter as its raw value, as stored by the matcher,
+    // and its decoded one
+    auto report = [] (const sstring& name, const sstring& raw, const sstring& decoded) {
+        return fmt::format("{}='{}'>'{}';", name, raw, decoded);
+    };
+
+    // The model. Returns the expected report of matched parameters,
+    // or std::nullopt if the url must not match the rule
+    auto expected = [&] (const shape& sh, const segments& segs) -> std::optional<sstring> {
+        sstring ret;
+        size_t i = 0;
+        for (size_t idx = 0; idx < sh.size(); idx++) {
+            switch (sh[idx]) {
+            case part::root:
+            case part::fixed:
+                if (i == segs.size() || segs[i] != (sh[idx] == part::root ? "" : fixed_str)) {
+                    return std::nullopt;
+                }
+                i++;
+                break;
+            case part::fixed_slash:
+                // The string's own trailing slash is an empty segment after it
+                if (i + 1 >= segs.size() || segs[i] != fixed_str || !segs[i + 1].empty()) {
+                    return std::nullopt;
+                }
+                i += 2;
+                break;
+            case part::param:
+                if (i == segs.size() || segs[i].empty()) {
+                    return std::nullopt;
+                }
+                ret += report(param_name(idx), "/" + segs[i], segment_values.at(segs[i]));
+                i++;
+                break;
+            case part::rest: {
+                auto rest = std::ranges::subrange(segs.begin() + i, segs.end());
+                auto values = rest | std::views::transform([] (const sstring& s) { return segment_values.at(s); });
+                // Nothing after the preceding part makes an empty value without the '/' prefix
+                ret += report(param_name(idx), rest.empty() ? "" : fmt::format("/{}", fmt::join(rest, "/")),
+                        fmt::format("{}", fmt::join(values, "/")));
+                i = segs.size();
+                break;
+            }
+            }
+        }
+        // A rule that doesn't end with the rest parameter tolerates one (more) trailing slash
+        if (i == segs.size() || (i + 1 == segs.size() && segs[i].empty())) {
+            return ret;
+        }
+        return std::nullopt;
+    };
+
+    auto make_handler = [&] {
+        return new function_handler([&] (const_req req) {
+            sstring ret;
+            for (size_t idx = 0; idx < max_rule_parts; idx++) {
+                auto name = param_name(idx);
+                if (req.param.exists(name)) {
+                    ret += report(name, req.param.path(name), req.get_path_param(name));
+                }
+            }
+            return ret;
+        }, "txt");
+    };
+
+    auto part_str = [] (part p) {
+        return p == part::root ? sstring("/") : p == part::fixed_slash ? "/" + fixed_str + "/" : "/" + fixed_str;
+    };
+    auto is_fixed = [] (part p) {
+        return p == part::root || p == part::fixed || p == part::fixed_slash;
+    };
+
+    // Registers the rule shape via every API that can express it, each into
+    // its own routes object, so that all of them are checked against the
+    // same expectations:
+    //   - match_rule, any shape
+    //   - path_description, any shape
+    //   - url, only fixed parts optionally followed by the rest parameter
+    auto make_routes = [&] (const shape& sh) {
+        std::vector<std::pair<sstring, std::unique_ptr<routes>>> ret;
+
+        // match_rule + routes::add(match_rule*, ...), part by part:
+        //   root/fixed -> add_str("/", "/ab" or "/ab/")
+        //   param      -> add_param(name, false)
+        //   rest       -> add_param(name, true)
+        auto rule = new match_rule(make_handler());
+        for (size_t idx = 0; idx < sh.size(); idx++) {
+            if (sh[idx] == part::param || sh[idx] == part::rest) {
+                rule->add_param(param_name(idx), sh[idx] == part::rest);
+            } else {
+                rule->add_str(part_str(sh[idx]));
+            }
+        }
+        ret.emplace_back("match_rule", std::make_unique<routes>());
+        ret.back().second->add(rule, operation_type::GET);
+
+        // path_description + path_description::set(), with the leading
+        // root/fixed parts as its path, then for the remaining parts:
+        //   fixed      -> push_static_path_part("/ab" or "/ab/")
+        //   param      -> pushparam(name, false), i.e. url_component_type::PARAM
+        //   rest       -> pushparam(name, true), i.e. url_component_type::PARAM_UNTIL_END_OF_PATH
+        // If all the parts are fixed, set() registers an exact match with
+        // routes::put() instead of a match_rule
+        size_t idx = 0;
+        sstring path;
+        for (; idx < sh.size() && is_fixed(sh[idx]); idx++) {
+            path += part_str(sh[idx]);
+        }
+        path_description pd(path, GET, "test", std::vector<std::pair<sstring, bool>>{}, {});
+        for (size_t pidx = idx; pidx < sh.size(); pidx++) {
+            if (is_fixed(sh[pidx])) {
+                pd.push_static_path_part(part_str(sh[pidx]));
+            } else {
+                pd.pushparam(param_name(pidx), sh[pidx] == part::rest);
+            }
+        }
+        ret.emplace_back("path_description", std::make_unique<routes>());
+        pd.set(*ret.back().second, make_handler());
+
+        // url + routes::add(type, url, ...), only for the shapes it can express:
+        //   all parts fixed           -> url(path)
+        //   fixed parts, then rest    -> url(path).remainder(name)
+        if (idx == sh.size() || (idx + 1 == sh.size() && sh[idx] == part::rest)) {
+            url u(path);
+            if (idx < sh.size()) {
+                u.remainder(param_name(idx));
+            }
+            ret.emplace_back("url", std::make_unique<routes>());
+            ret.back().second->add(operation_type::GET, std::move(u), make_handler());
+        }
+
+        return ret;
+    };
+
+    size_t checks = 0;
+    for (auto&& sh : shapes) {
+        auto all_routes = make_routes(sh);
+        for (auto&& segs : urls) {
+            sstring url_str = fmt::format("/{}", fmt::join(segs, "/"));
+            auto exp = expected(sh, segs);
+            for (auto&& [api, route] : all_routes) {
+                auto reply = route->handle(url_str, std::make_unique<http::request>(),
+                        std::make_unique<http::reply>()).get();
+                auto status = exp ? http::reply::status_type::ok : http::reply::status_type::not_found;
+                BOOST_CHECK_MESSAGE(reply->_status == status && (!exp || reply->_content == *exp),
+                        fmt::format("{} rule {} url '{}': expected {} {}, got {} {}",
+                                api, describe(sh), url_str,
+                                int(status), exp.value_or(""), int(reply->_status), reply->_content));
+                checks++;
+            }
+        }
+    }
+    BOOST_TEST_MESSAGE(fmt::format("{} rules, {} urls, {} checks", shapes.size(), urls.size(), checks));
 }
 
 static future<> test_transformer_stream(std::stringstream& ss, content_replace& cr, std::vector<sstring> buffer_parts) {

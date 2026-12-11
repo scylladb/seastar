@@ -88,8 +88,7 @@ std::unique_ptr<http::reply> routes::exception_reply(std::exception_ptr eptr) {
 }
 
 future<std::unique_ptr<http::reply> > routes::handle(const sstring& path, std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) {
-    handler_base* handler = get_handler(str2type(req->_method),
-            normalize_url(path), req->param);
+    handler_base* handler = get_handler(str2type(req->_method), path, req->param);
     if (handler != nullptr) {
         try {
             handler->verify_mandatory_params(*req);
@@ -110,8 +109,13 @@ future<std::unique_ptr<http::reply> > routes::handle(const sstring& path, std::u
     return make_ready_future<std::unique_ptr<http::reply>>(std::move(rep));
 }
 
+// Whether normalize_url() would remove the trailing slash from the url
+static bool has_trailing_slash(const sstring& url) {
+    return url.length() >= 2 && url.at(url.length() - 1) == '/';
+}
+
 sstring routes::normalize_url(const sstring& url) {
-    if (url.length() < 2 || url.at(url.length() - 1) != '/') {
+    if (!has_trailing_slash(url)) {
         return url;
     }
     return url.substr(0, url.length() - 1);
@@ -120,6 +124,9 @@ sstring routes::normalize_url(const sstring& url) {
 handler_base* routes::get_handler(operation_type type, const sstring& url,
         parameters& params) {
     handler_base* handler = get_exact_match(type, url);
+    if (handler == nullptr && has_trailing_slash(url)) {
+        handler = get_exact_match(type, normalize_url(url));
+    }
     if (handler != nullptr) {
         return handler;
     }

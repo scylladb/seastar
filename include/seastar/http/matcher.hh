@@ -61,6 +61,10 @@ public:
  * If the entire url is /file/etc/hosts, and the part that is passed to
  * param_matcher is /etc/hosts, if entire_path is true, the match will be
  * '/etc/hosts' If entire_path is false, the match will be '/etc'
+ *
+ * When entire_path is true, trailing slashes are part of the match, e.g.
+ * '/etc/' matches as '/etc/'. When entire_path is false, an empty path
+ * segment does not match.
  */
 class param_matcher : public matcher {
 public:
