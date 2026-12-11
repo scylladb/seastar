@@ -35,6 +35,7 @@
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/future-util.hh>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/smp.hh>
@@ -1273,6 +1274,29 @@ SEASTAR_TEST_CASE(test_parallel_for_each) {
         }).get(), int, [] (int v) { return v == 5; });
     });
 }
+
+#ifdef __cpp_explicit_this_parameter
+// A `this auto` coroutine lambda takes its closure by value, so every element
+// must get its own copy of the captures, not a closure moved out of an earlier
+// element's frame.
+SEASTAR_TEST_CASE(test_parallel_for_each_this_auto_lambda_keeps_captures) {
+    auto sum = make_lw_shared<int>(0);
+    std::vector<int> range{1, 2, 3, 4};
+    co_await parallel_for_each(range, [sum] (this auto, int v) -> future<> {
+        BOOST_REQUIRE(sum);
+        co_await yield();
+        BOOST_REQUIRE(sum);
+        *sum += v;
+    });
+    BOOST_REQUIRE_EQUAL(*sum, 10);
+    co_await parallel_for_each(range.begin(), range.end(), [sum] (this auto, int v) -> future<> {
+        BOOST_REQUIRE(sum);
+        co_await yield();
+        *sum += v;
+    });
+    BOOST_REQUIRE_EQUAL(*sum, 20);
+}
+#endif
 
 SEASTAR_TEST_CASE(test_parallel_for_each_early_failure) {
     return do_with(0, [] (int& counter) {
