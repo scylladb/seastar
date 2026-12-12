@@ -19,11 +19,15 @@
 /*
  * Copyright (C) 2016 ScyllaDB.
  */
+#include <map>
+#include <ranges>
 #include <vector>
 
 #include <seastar/core/do_with.hh>
+#include <seastar/core/memory.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/temporary_buffer.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/json/json_elements.hh>
 #include <seastar/util/alloc_failure_injector.hh>
@@ -255,3 +259,160 @@ SEASTAR_THREAD_TEST_CASE(test_escape_allocation_failure) {
     BOOST_CHECK(!truncated);
 }
 #endif
+
+// A string larger than 128 KB that needs all kinds of escapes. The pattern
+// has 9 bytes and the chunk size below is not a multiple of 3, so the
+// chunks end at every offset of the pattern.
+static std::string make_large_string() {
+    using namespace std::string_literals;
+    const auto pattern = "a\"b\\c\x01" "d\ne"s;
+    std::string ret;
+    while (ret.size() <= 2 * 128 * 1024) {
+        ret += pattern;
+    }
+    return ret;
+}
+
+static constexpr size_t test_chunk_size = 25000;
+
+static std::vector<temporary_buffer<char>> split_to_chunks(std::string_view str) {
+    std::vector<temporary_buffer<char>> chunks;
+    for (; !str.empty(); str.remove_prefix(std::min(str.size(), test_chunk_size))) {
+        chunks.push_back(temporary_buffer<char>::copy_of(str.substr(0, test_chunk_size)));
+    }
+    return chunks;
+}
+
+template <typename Value>
+struct value_json : public json_base {
+    json_element<Value> value;
+
+    value_json() {
+        add(&value, "value");
+    }
+
+    value_json(const value_json& e) : value_json() {
+        value = e.value;
+    }
+};
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_string) {
+    const auto whole = make_large_string();
+    const sstring expected = formatter::to_json(std::string_view(whole));
+
+    // All the chunks at once
+    const chunked_string str(split_to_chunks(whole));
+    BOOST_CHECK_EQUAL(expected, formatter::to_json(str));
+    formatter_check_expected(expected, [&str] (auto& out) {
+        formatter::write(out, str).get();
+    });
+
+    // One chunk at a time, with empty chunks
+    chunked_string appended;
+    appended.append(temporary_buffer<char>());
+    for (auto& chunk : split_to_chunks(whole)) {
+        appended.append(std::move(chunk));
+        appended.append(temporary_buffer<char>());
+    }
+    BOOST_CHECK_EQUAL(expected, formatter::to_json(appended));
+    formatter_check_expected(expected, [&appended] (auto& out) {
+        formatter::write(out, std::move(appended)).get();
+    });
+
+    // A single chunk that is larger than what is escaped at once
+    chunked_string single;
+    single.append(temporary_buffer<char>::copy_of(whole));
+    formatter_check_expected(expected, [&single] (auto& out) {
+        formatter::write(out, single).get();
+    });
+
+    BOOST_CHECK_EQUAL("\"\"", formatter::to_json(chunked_string()));
+    formatter_check_expected("\"\"", [] (auto& out) {
+        formatter::write(out, chunked_string()).get();
+    });
+
+    // As an element of a list and of an object
+    std::vector<chunked_string> list;
+    list.emplace_back(split_to_chunks("a\"b"));
+    list.emplace_back(split_to_chunks("c"));
+    BOOST_CHECK_EQUAL(R"(["a\"b","c"])", formatter::to_json(list));
+    formatter_check_expected(R"(["a\"b","c"])", [&list] (auto& out) {
+        formatter::write(out, std::move(list)).get();
+    });
+
+    // As an element of a range of temporaries and as a map value
+    formatter_check_expected(R"(["a\"b","c"])", [] (auto& out) {
+        formatter::write(out, std::views::iota(0, 2) | std::views::transform([] (int i) {
+            return chunked_string(split_to_chunks(i == 0 ? "a\"b" : "c"));
+        })).get();
+    });
+    formatter_check_expected(R"({"k":"a\"b"})", [] (auto& out) {
+        std::map<sstring, chunked_string> map;
+        map.emplace("k", chunked_string(split_to_chunks("a\"b")));
+        formatter::write(out, std::move(map)).get();
+    });
+
+    value_json<chunked_string> obj;
+    obj.value = str;
+    formatter_check_expected(seastar::format("{{\"value\":{}}}", expected), [&obj] (auto& out) {
+        stream_object(obj)(std::move(out)).get();
+    }, false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_string_copy) {
+    chunked_string copy;
+    chunked_string assigned;
+    assigned.append(temporary_buffer<char>::copy_of("replaced"));
+    {
+        chunked_string orig(split_to_chunks("abc"));
+        copy = chunked_string(orig);
+        assigned = orig;
+        orig.append(temporary_buffer<char>::copy_of("def"));
+        BOOST_CHECK_EQUAL("\"abcdef\"", formatter::to_json(orig));
+    }
+    // The copies own their chunks, they do not refer to the original
+    BOOST_CHECK_EQUAL("\"abc\"", formatter::to_json(copy));
+    BOOST_CHECK_EQUAL("\"abc\"", formatter::to_json(assigned));
+}
+
+// Streams an object with one large string value and returns the number
+// of large allocations it took. The value is assigned to the object,
+// and the object is copied, as an http handler would do.
+template <typename Value>
+static uint64_t count_large_allocations_in_stream(const Value& value, const sstring& expected) {
+    static constexpr size_t large_allocation_threshold = 128 * 1024;
+    std::vector<temporary_buffer<char>> bufs;
+    const auto before = memory::stats().large_allocations();
+    {
+        const memory::scoped_large_allocation_warning_threshold threshold(large_allocation_threshold);
+        value_json<Value> obj;
+        obj.value = value;
+        // The stream buffer is small, so that it is not a large allocation by itself
+        auto out = output_stream<char>(data_sink(std::make_unique<util::memory_data_sink>(bufs)), 4096);
+        stream_object(obj)(std::move(out)).get();
+    }
+    const auto after = memory::stats().large_allocations();
+
+    sstring response;
+    for (const auto& buf : bufs) {
+        response.append(buf.get(), buf.size());
+    }
+    BOOST_CHECK_EQUAL(response, seastar::format("{{\"value\":{}}}", expected));
+    return after - before;
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_string_no_large_allocation) {
+    const auto whole = make_large_string();
+    const sstring expected = formatter::to_json(std::string_view(whole));
+    const chunked_string str(split_to_chunks(whole));
+
+    [[maybe_unused]] const auto with_chunked_string = count_large_allocations_in_stream(str, expected);
+    [[maybe_unused]] const auto with_string = count_large_allocations_in_stream(sstring(whole), expected);
+
+#ifndef SEASTAR_DEFAULT_ALLOCATOR // large allocations are counted only by the seastar allocator
+    BOOST_CHECK_EQUAL(with_chunked_string, 0u);
+    // A plain string of the same size does need large allocations,
+    // so the check above can detect them.
+    BOOST_CHECK_GT(with_string, 0u);
+#endif
+}
