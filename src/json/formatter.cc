@@ -64,6 +64,8 @@ static bool needs_escaping(const string_view& str) {
 
 // Writes the string with json escapes, without the surrounding quotes.
 static void write_escaped(ostream& oss, string_view str) {
+    // Without this, a stream that fails to allocate drops the rest of the string.
+    oss.exceptions(std::ios_base::badbit);
     oss << std::hex << std::uppercase << std::setfill('0');
     for (char c : str) {
         switch (c) {

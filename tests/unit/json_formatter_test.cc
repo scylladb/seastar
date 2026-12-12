@@ -26,6 +26,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/json/json_elements.hh>
+#include <seastar/util/alloc_failure_injector.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include "memory-data-sink.hh"
 
@@ -240,3 +241,17 @@ SEASTAR_THREAD_TEST_CASE(formatter_write_strings) {
         json::formatter::write(out, sc).get();
     });
 }
+
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+// A string that needs escaping is either formatted in full or the
+// allocation failure is reported, it is never cut short.
+SEASTAR_THREAD_TEST_CASE(test_escape_allocation_failure) {
+    const std::string str(10000, '"');
+    const sstring expected = formatter::to_json(std::string_view(str));
+    bool truncated = false;
+    memory::with_allocation_failures([&] {
+        truncated |= formatter::to_json(std::string_view(str)) != expected;
+    });
+    BOOST_CHECK(!truncated);
+}
+#endif
