@@ -249,7 +249,7 @@ public:
                 front._size -= n;
                 front._pos += n;
                 front._ready = front._ready.then([n] (temporary_buffer<char> buf) {
-                    buf.trim_front(n);
+                    buf.trim_front(std::min<size_t>(n, buf.size()));
                     return buf;
                 });
                 break;

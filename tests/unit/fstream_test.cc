@@ -573,3 +573,28 @@ SEASTAR_TEST_CASE(test_fstream_short_write) {
         }
     });
 }
+
+// A read-ahead that reaches the end of the file returns fewer bytes than it
+// asked for. Skipping past those bytes must give end-of-file.
+SEASTAR_TEST_CASE(test_skip_past_short_read_ahead) {
+    return tmp_dir::do_with([] (tmp_dir& t) -> future<> {
+        auto filename = (t.get_path() / "testfile.tmp").native();
+        auto wf = co_await open_file_dma(filename, open_flags::rw | open_flags::create | open_flags::truncate);
+        auto out = co_await make_file_output_stream(std::move(wf));
+        std::string data(10000, 'x');
+        co_await out.write(data.data(), data.size());
+        co_await out.close();
+
+        file_input_stream_options options;
+        options.buffer_size = 8192;
+        options.read_ahead = 1;
+        auto in = make_file_input_stream(co_await open_file_dma(filename, open_flags::ro), options);
+
+        auto first = co_await in.read();
+        BOOST_CHECK_EQUAL(first.size(), 8192u);
+        co_await in.skip(5000);
+        auto rest = co_await in.read();
+        BOOST_CHECK_EQUAL(rest.size(), 0u);
+        co_await in.close();
+    });
+}
