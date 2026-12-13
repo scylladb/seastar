@@ -65,6 +65,14 @@ namespace internal {
 [[noreturn]] void throw_bad_alloc();
 [[noreturn]] void throw_sstring_overflow();
 [[noreturn]] void throw_sstring_out_of_range();
+
+template <class T> struct is_std_basic_string : std::false_type {};
+template <typename char_type, typename traits, typename Alloc>
+struct is_std_basic_string<std::basic_string<char_type, traits, Alloc>> : std::true_type {};
+
+template <typename T, typename char_type>
+concept std_basic_string_of = is_std_basic_string<std::remove_cvref_t<T>>::value
+        && std::same_as<typename std::remove_cvref_t<T>::value_type, char_type>;
 }
 
 template <typename char_type, typename Size, Size max_size, bool NulTerminate>
@@ -687,6 +695,61 @@ public:
         static_assert(noexcept(std::basic_string_view<char_type>(str(), size())));
         return std::basic_string_view<char_type>(str(), size());
     }
+
+    // Concatenation with std::basic_string needs explicit overloads. Without them
+    // the expression is ambiguous since C++26: std::basic_string gained
+    //     operator+(type_identity_t<basic_string_view>, const basic_string&)
+    //     operator+(type_identity_t<basic_string_view>, basic_string&&)
+    // and the two mirrored forms (P2591R5). Those are reachable via basic_sstring's
+    // conversion to basic_string_view, and they tie with basic_sstring::operator+,
+    // which is reachable via basic_sstring's constructor from basic_string.
+    //
+    // The std::basic_string operand is taken by forwarding reference so that these
+    // bind it exactly as well as the standard overloads do, including the rvalue
+    // ones; the basic_sstring operand then needs no conversion at all, which makes
+    // these strictly better matches.
+
+    template <typename String>
+    requires internal::std_basic_string_of<String, char_type>
+    friend basic_sstring operator+(const basic_sstring& x, String&& y) {
+        basic_sstring ret(initialized_later(), x.size() + y.size());
+        auto p = std::copy(x.begin(), x.end(), ret.begin());
+        std::copy(y.begin(), y.end(), p);
+        return ret;
+    }
+
+    template <typename String>
+    requires internal::std_basic_string_of<String, char_type>
+    friend basic_sstring operator+(String&& x, const basic_sstring& y) {
+        basic_sstring ret(initialized_later(), x.size() + y.size());
+        auto p = std::copy(x.begin(), x.end(), ret.begin());
+        std::copy(y.begin(), y.end(), p);
+        return ret;
+    }
+
+    template <Size N>
+    friend basic_sstring operator+(const char(&s)[N], const basic_sstring& t) {
+        // don't copy the terminating NUL character
+        basic_sstring ret(initialized_later(), N-1 + t.size());
+        auto p = std::copy(std::begin(s), std::end(s)-1, ret.begin());
+        std::copy(t.begin(), t.end(), p);
+        return ret;
+    }
+
+    template <typename char_traits>
+    friend std::basic_ostream<char_type, char_traits>&
+    operator<<(std::basic_ostream<char_type, char_traits>& os, const basic_sstring& s) {
+        return os.write(s.begin(), s.size());
+    }
+
+    template <typename char_traits>
+    friend std::basic_istream<char_type, char_traits>&
+    operator>>(std::basic_istream<char_type, char_traits>& is, basic_sstring& s) {
+        std::string tmp;
+        is >> tmp;
+        s = tmp;
+        return is;
+    }
 };
 
 namespace internal {
@@ -710,64 +773,6 @@ string_type uninitialized_string(size_t size) {
     }
 }
 
-namespace internal {
-template <class T> struct is_std_basic_string : std::false_type {};
-template <typename char_type, typename traits, typename Alloc>
-struct is_std_basic_string<std::basic_string<char_type, traits, Alloc>> : std::true_type {};
-
-template <typename T, typename char_type>
-concept std_basic_string_of = is_std_basic_string<std::remove_cvref_t<T>>::value
-        && std::same_as<typename std::remove_cvref_t<T>::value_type, char_type>;
-}
-
-// Concatenation with std::basic_string needs explicit overloads. Without them
-// the expression is ambiguous since C++26: std::basic_string gained
-//     operator+(type_identity_t<basic_string_view>, const basic_string&)
-//     operator+(type_identity_t<basic_string_view>, basic_string&&)
-// and the two mirrored forms (P2591R5). Those are reachable via basic_sstring's
-// conversion to basic_string_view, and they tie with basic_sstring::operator+,
-// which is reachable via basic_sstring's constructor from basic_string.
-//
-// The std::basic_string operand is taken by forwarding reference so that these
-// bind it exactly as well as the standard overloads do, including the rvalue
-// ones; the basic_sstring operand then needs no conversion at all, which makes
-// these strictly better matches.
-template <typename char_type, typename size_type, size_type Max, bool NulTerminate, typename String>
-requires internal::std_basic_string_of<String, char_type>
-inline
-basic_sstring<char_type, size_type, Max, NulTerminate>
-operator+(const basic_sstring<char_type, size_type, Max, NulTerminate>& x, String&& y) {
-    using sstring_type = basic_sstring<char_type, size_type, Max, NulTerminate>;
-    sstring_type ret(typename sstring_type::initialized_later(), x.size() + y.size());
-    auto p = std::copy(x.begin(), x.end(), ret.begin());
-    std::copy(y.begin(), y.end(), p);
-    return ret;
-}
-
-template <typename char_type, typename size_type, size_type Max, bool NulTerminate, typename String>
-requires internal::std_basic_string_of<String, char_type>
-inline
-basic_sstring<char_type, size_type, Max, NulTerminate>
-operator+(String&& x, const basic_sstring<char_type, size_type, Max, NulTerminate>& y) {
-    using sstring_type = basic_sstring<char_type, size_type, Max, NulTerminate>;
-    sstring_type ret(typename sstring_type::initialized_later(), x.size() + y.size());
-    auto p = std::copy(x.begin(), x.end(), ret.begin());
-    std::copy(y.begin(), y.end(), p);
-    return ret;
-}
-
-template <typename char_type, typename size_type, size_type Max, size_type N, bool NulTerminate>
-inline
-basic_sstring<char_type, size_type, Max, NulTerminate>
-operator+(const char(&s)[N], const basic_sstring<char_type, size_type, Max, NulTerminate>& t) {
-    using sstring = basic_sstring<char_type, size_type, Max, NulTerminate>;
-    // don't copy the terminating NUL character
-    sstring ret(typename sstring::initialized_later(), N-1 + t.size());
-    auto p = std::copy(std::begin(s), std::end(s)-1, ret.begin());
-    std::copy(t.begin(), t.end(), p);
-    return ret;
-}
-
 template <typename T>
 static inline
 size_t constexpr str_len(const T& s) {
@@ -782,23 +787,53 @@ void swap(basic_sstring<char_type, size_type, max_size>& x,
     return x.swap(y);
 }
 
+// Deprecated: the operators are hidden friends of basic_sstring. These
+// overloads only keep code that names them (as in `seastar::operator+(a, b)`
+// or `using seastar::operator+;`) compiling during the transition; an
+// operator expression prefers the friends.
+
+template <typename char_type, typename size_type, size_type Max, bool NulTerminate, typename String>
+requires internal::std_basic_string_of<String, char_type>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline
+basic_sstring<char_type, size_type, Max, NulTerminate>
+operator+(const basic_sstring<char_type, size_type, Max, NulTerminate>& x, String&& y) {
+    return x + std::forward<String>(y);
+}
+
+template <typename char_type, typename size_type, size_type Max, bool NulTerminate, typename String>
+requires internal::std_basic_string_of<String, char_type>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline
+basic_sstring<char_type, size_type, Max, NulTerminate>
+operator+(String&& x, const basic_sstring<char_type, size_type, Max, NulTerminate>& y) {
+    return std::forward<String>(x) + y;
+}
+
+template <typename char_type, typename size_type, size_type Max, size_t N, bool NulTerminate>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline
+basic_sstring<char_type, size_type, Max, NulTerminate>
+operator+(const char(&s)[N], const basic_sstring<char_type, size_type, Max, NulTerminate>& t) {
+    return s + t;
+}
+
 template <typename char_type, typename size_type, size_type max_size, bool NulTerminate, typename char_traits>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 std::basic_ostream<char_type, char_traits>&
 operator<<(std::basic_ostream<char_type, char_traits>& os,
         const basic_sstring<char_type, size_type, max_size, NulTerminate>& s) {
-    return os.write(s.begin(), s.size());
+    return os << s;
 }
 
 template <typename char_type, typename size_type, size_type max_size, bool NulTerminate, typename char_traits>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 std::basic_istream<char_type, char_traits>&
 operator>>(std::basic_istream<char_type, char_traits>& is,
         basic_sstring<char_type, size_type, max_size, NulTerminate>& s) {
-    std::string tmp;
-    is >> tmp;
-    s = tmp;
-    return is;
+    return is >> s;
 }
 
 }
