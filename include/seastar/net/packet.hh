@@ -33,6 +33,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <concepts>
 
 namespace seastar {
 
@@ -321,9 +322,18 @@ public:
     struct offload_info get_offload_info() const noexcept { return _impl->_offload_info; }
     struct offload_info& offload_info_ref() noexcept { return _impl->_offload_info; }
     void set_offload_info(struct offload_info oi) noexcept { _impl->_offload_info = oi; }
+
+    friend std::ostream& operator<<(std::ostream& os, const packet& p);
 };
 
-std::ostream& operator<<(std::ostream& os, const packet& p);
+// Deprecated: operator<< is a hidden friend of packet. This overload only
+// keeps code that names it (as in `seastar::net::operator<<(os, p)`) compiling
+// during the transition; an operator expression prefers the friend.
+template <std::same_as<packet> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& p) {
+    return os << p;
+}
 
 
 inline
