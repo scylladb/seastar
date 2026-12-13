@@ -38,13 +38,13 @@ struct stall_report {
     uint64_t kernel_stalls;
     sched_clock::duration run_wall_time;  // excludes sleeps
     sched_clock::duration stall_time;
+
+    friend std::ostream& operator<<(std::ostream& os, const stall_report& sr);
 };
 
 /// Run the unit-under-test (uut) function until completion, and report on any
 /// reactor stalls it generated.
 future<stall_report> report_reactor_stalls(noncopyable_function<future<> ()> uut);
-
-std::ostream& operator<<(std::ostream& os, const stall_report& sr);
 
 }
 
