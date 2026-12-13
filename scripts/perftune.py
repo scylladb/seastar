@@ -1380,6 +1380,20 @@ class NetPerfTuner(PerfTunerBase):
 
         return False
 
+    def __max_rx_channels_count(self, iface):
+        """
+        :param iface: NIC interface name, e.g. eth4
+        :return: the maximum number of Rx channels from 'ethtool -l' ("RX" or "Combined" pre-set maximum), or None
+                 when the NIC doesn't report it
+        """
+        try:
+            maximums = self.__get_ethtool_l_info(iface).preset_maximums
+        except (subprocess.CalledProcessError, ValueError):
+            return None
+
+        # Old ioctl-based ethtool prints 0 rather than n/a for a missing maximum
+        return maximums.rx or maximums.combined or None
+
     def __setup_one_tunable_iface(self, iface):
         # Set Rx channels count to a number of IRQ CPUs unless an explicit count is given
         if self.args.num_rx_queues is not None:
@@ -1392,6 +1406,13 @@ class NetPerfTuner(PerfTunerBase):
             for m in self.irqs_cpu_mask.split(","):
                 if m:
                     num_rx_channels += bin(int(m, 16)).count('1')
+
+            # Don't ask for more Rx channels than the NIC supports (gve has at most 16 per vNIC): 'ethtool -L'
+            # would fail and the NIC would keep all its channels
+            max_rx_channels = self.__max_rx_channels_count(iface)
+            if max_rx_channels is not None and num_rx_channels > max_rx_channels:
+                perftune_print(f"{iface} supports at most {max_rx_channels} Rx channels, not {num_rx_channels}")
+                num_rx_channels = max_rx_channels
 
         # Let's try setting the number of Rx channels to the number of IRQ CPUs.
         #
