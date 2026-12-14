@@ -615,14 +615,6 @@ public:
         return _session_ticket_keys;
     }
 
-    void set_dn_verification_callback(tls::dn_callback cb) override {
-        _dn_callback = std::move(cb);
-    }
-
-    void set_enable_certificate_verification(bool enable) override {
-        _enable_certificate_verification = enable;
-    }
-
     void set_cipher_string(const sstring& cipher_string) override {
         _cipher_string = cipher_string;
     }
@@ -716,7 +708,6 @@ private:
     session_ticket_keys _session_ticket_keys;
     x509_ptr _last_cert;
     x509_store_ptr _creds;
-    tls::dn_callback _dn_callback;
     std::optional<tls::tls_version> _min_tls_version;
     std::optional<tls::tls_version> _max_tls_version;
     sstring _cipher_string;
@@ -727,7 +718,6 @@ private:
     bool _enable_server_precedence = false;
     bool _enable_tls_renegotiation = false;
     bool _crl_check_flag_set = false;
-    bool _enable_certificate_verification = true;
     std::vector<sstring> _alpn_protocols;
 };
 
@@ -1424,7 +1414,7 @@ public:
         if (_creds->_dn_callback) {
             auto dn = extract_dn_information();
             SEASTAR_ASSERT(dn.has_value());
-            _creds->_dn_callback(
+            (*_creds->_dn_callback)(
               _type, std::move(dn->subject), std::move(dn->issuer));
         }
     }

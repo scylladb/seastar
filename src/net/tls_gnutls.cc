@@ -410,14 +410,6 @@ public:
         return _priority.get();
     }
 
-    void set_dn_verification_callback(dn_callback cb) override {
-        _dn_callback = std::move(cb);
-    }
-
-    void set_enable_certificate_verification(bool enable) override {
-        _enable_certificate_verification = enable;
-    }
-
     void set_alpn_protocols(const std::vector<sstring>& protocols) override {
         _alpn_protocols = protocols;
     }
@@ -444,8 +436,6 @@ private:
     client_auth _client_auth = client_auth::NONE;
     session_resume_mode _session_resume_mode = session_resume_mode::NONE;
     semaphore _system_trust_sem {1};
-    dn_callback _dn_callback;
-    bool _enable_certificate_verification = true;
     gnutls_datum _session_resume_key;
     std::vector<sstring> _alpn_protocols;
 };
@@ -789,7 +779,7 @@ public:
                 break;
             }
 
-            _creds->_dn_callback(t, std::move(dn->subject), std::move(dn->issuer));
+            (*_creds->_dn_callback)(t, std::move(dn->subject), std::move(dn->issuer));
         }
     }
 
