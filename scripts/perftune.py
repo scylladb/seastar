@@ -1285,9 +1285,9 @@ class NetPerfTuner(PerfTunerBase):
         return sorted_rps_cpus
 
 
-    def __set_rx_channels_count(self, iface, count):
+    def __set_channels_count(self, iface, count, options=("rx", "combined")):
         """
-        Try to set the number of Rx channels of a given interface to a given value.
+        Try to set the number of Rx channels (or other channels, see options) of a given interface to a given value.
 
         Rx channels of any NIC can be configured with ETHTOOL_SCHANNELS using one of the following semantics
         (the equivalent ethtool commands are printed in a dry run):
@@ -1305,9 +1305,9 @@ class NetPerfTuner(PerfTunerBase):
 
         :param iface: NIC interface name, e.g. eth4
         :param count: number of Rx channels we want to configure
+        :param options: channel types to try in order, e.g. ("tx",) to set the Tx channels instead
         :return: True if configuration was successful, False otherwise
         """
-        options = ["rx", "combined"]
         for o in options:
             cmd = ['ethtool', '-L', iface, o, f"{count}"]
             perftune_print(f"Executing: {' '.join(cmd)}")
@@ -1363,9 +1363,15 @@ class NetPerfTuner(PerfTunerBase):
         #
         # If we were able to change the number of Rx channels the number of IRQs could have changed.
         # In this case let's refresh IRQs info.
-        rx_channels_set = self.__set_rx_channels_count(iface, num_rx_channels)
+        rx_channels_set = self.__set_channels_count(iface, num_rx_channels)
         if rx_channels_set:
             self.__get_irqs_info()
+
+        # gve has separate Rx and Tx channels and the above only reduces the Rx ones, leaving all Tx queues (16 on
+        # z4d) and their IRQs on the IRQ CPUs. Keep one Tx queue per Rx queue instead: there is no point in having
+        # several Tx queues and IRQs on a single IRQ CPU. gve keeps the IRQs of the unused Tx queues allocated.
+        if self.__get_driver_name(iface) == "gve" and not self.__set_channels_count(iface, num_rx_channels, ("tx",)):
+            perftune_print(f"Failed to set the number of Tx channels of {iface} to {num_rx_channels}")
 
         max_num_rx_queues = self.__max_rx_queue_count(iface)
         all_irqs = self.__get_irqs_one(iface)
@@ -1385,7 +1391,8 @@ class NetPerfTuner(PerfTunerBase):
             distribute_irqs(all_irqs[0:tcp_irqs_lower_bound], self.irqs_cpu_mask)
             perftune_print("Distributing the rest of IRQs")
             # On gve the rest are the Tx queue IRQs in queue order: alternate them among IRQ CPUs instead of
-            # giving each IRQ CPU a contiguous range of queues. Other drivers keep the contiguous split.
+            # giving each IRQ CPU a contiguous range of queues, so that each IRQ CPU gets one of the
+            # num_rx_queues Tx queues in use. Other drivers keep the contiguous split.
             distribute_irqs(all_irqs[tcp_irqs_lower_bound:], self.irqs_cpu_mask,
                             round_robin=self.__get_driver_name(iface) == "gve")
         else:
