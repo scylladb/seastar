@@ -445,8 +445,19 @@ struct listen_options {
     //
     // Currently only proxy protocol v2 binary format is supported.
     //
+    // The address may stay in use for a moment after the server_socket is destroyed.
+    // To listen on it again at once, set reuse_address. Waiting for an aborted accept()
+    // to end removes only this delay, not the usual one after TCP connections close.
+    //
     // The proxy protocol is defined in https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt
     bool proxy_protocol = false;
+
+    /// With proxy_protocol, how long a new connection has to send its whole proxy
+    /// protocol header. A connection that does not is dropped. Must be positive;
+    /// there is no value for an unlimited time. At most listen_backlog (but no more
+    /// than 1024) connections wait for their header at a time; others are accepted
+    /// only after them.
+    std::chrono::milliseconds proxy_protocol_header_timeout = std::chrono::seconds(10);
 };
 
 class network_interface {

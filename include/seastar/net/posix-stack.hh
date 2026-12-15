@@ -198,19 +198,23 @@ public:
 };
 
 class posix_server_socket_impl : public server_socket_impl {
+    class proxy_protocol_acceptor;
     socket_address _sa;
     int _protocol;
     pollable_fd _lfd;
     conntrack _conntrack;
     server_socket::load_balancing_algorithm _lba;
     shard_id _fixed_cpu;
-    bool _proxy_protocol;
+    // Set if listen_options::proxy_protocol is.
+    lw_shared_ptr<proxy_protocol_acceptor> _proxy_protocol;
     std::pmr::polymorphic_allocator<char>* _allocator;
+
+    // Returns the connection if it belongs to this shard, or else moves it to its shard.
+    std::optional<accept_result> distribute(pollable_fd fd, socket_address sa, std::optional<proxy_data> addr_data_opt);
 public:
-    explicit posix_server_socket_impl(int protocol, socket_address sa, pollable_fd lfd,
-        server_socket::load_balancing_algorithm lba, shard_id fixed_cpu,
-        bool proxy_protocol,
-        std::pmr::polymorphic_allocator<char>* allocator=memory::malloc_allocator) : _sa(sa), _protocol(protocol), _lfd(std::move(lfd)), _lba(lba), _fixed_cpu(fixed_cpu), _proxy_protocol(proxy_protocol), _allocator(allocator) {}
+    explicit posix_server_socket_impl(int protocol, socket_address sa, pollable_fd lfd, const listen_options& opts,
+        std::pmr::polymorphic_allocator<char>* allocator=memory::malloc_allocator);
+    ~posix_server_socket_impl();
     virtual future<accept_result> accept() override;
     virtual void abort_accept() override;
     virtual socket_address local_address() const override;

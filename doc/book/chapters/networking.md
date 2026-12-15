@@ -356,7 +356,10 @@ Two more options of `listen_options` are needed only in special cases:
   the load balancer's address, unless the load balancer passes on the
   client's, in a short header at the start of the connection: the
   *PROXY protocol*.[^proxy-protocol] With this option, Seastar reads that
-  header itself, and `remote_address()` returns the client's address.
+  header itself, and `remote_address()` returns the client's address. A
+  connection that doesn't send the whole header within
+  `listen_options::proxy_protocol_header_timeout`, 10 seconds by default,
+  is dropped.
 - `listen_options::proto` chooses the transport protocol: TCP, by
   default, or SCTP, a protocol of connections that carry separate
   messages, used mostly in telephone networks, which Seastar supports in
