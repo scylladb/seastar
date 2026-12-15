@@ -115,3 +115,121 @@ $$ \lim_{n\to\infty} Rc_n = 1 $$
 $$ \lim_{n\to\infty} \frac {D_n} {C_n} = \lim_{n\to\infty} \( Rd_n \times Rc_n \) =  \lim_{n\to\infty} Rd_n  $$
 
 In other words, we can determine whether the disk is accumulating a queue by observing the dispatched-to-completed ratio (using _completed_, not _processed_) for long enough.
+
+# Shard-aware dispatch
+
+The global token bucket described above limits the total disk throughput across
+all shards.  The dispatch algorithm distributes those tokens to individual
+priority classes on each shard so that:
+
+1. Each class gets a portion of the total capacity proportional to its demand:
+   what it needs for the requests it has queued, capped by its configured
+   shares (see below).
+2. A busy shard cannot starve a quiet one — tokens accumulate independently per
+   consumer, proportionally to its demand, from a shared clock counter.  The
+   demand a shard publishes is the sum of demand of its active classes.
+3. Scheduling supergroups (groups of classes) form an intermediate level: the
+   group receives tokens as a single entity and redistributes among its member
+   classes.
+
+## Object hierarchy
+
+```
+io_group (shared across all shards)
+├── io_throttler[0..1]              (one per stream: read, write)
+│   └── shard_aware_token_bucket    (THE global rate limiter)
+└── priority_class_data[]           (per-class bandwidth token_bucket)
+
+io_queue (one per shard)
+├── stream[0..1]                    (reference to io_throttler + local_publisher)
+├── dispatch_root                   (per-shard tree root, owns satb consumers)
+│   ├── priority_class_group_data   (scheduling supergroup, interior node)
+│   │   ├── priority_class_data     (leaf: holds request queue)
+│   │   └── priority_class_data
+│   ├── priority_class_data         (root-level class, no group)
+│   └── ...
+└── ...
+```
+
+## Token flow
+
+On every `poll_io_queue()` call the scheduler executes two phases:
+
+**Phase 1 — Token distribution (top-down tree walk):**
+
+1. `replenish_capacity(now)` — advances the global token bucket clock,
+   converting elapsed wall time into tokens at the configured rate.
+2. `priority_class_data.update_demand()` — every active class works out what
+   it asks for on each stream this poll, and the change, if any, travels up
+   the tree to the root, which publishes the shard's sum to the global bucket
+   (see "Demand" below).
+3. `dispatch_root.refill()` — the root's consumer drains its accumulated
+   tokens from the global bucket into the root's local pouch.  Each consumer
+   accumulates tokens proportionally to its published demand out of
+   `total_demand` across all active consumers on all shards.
+4. `dispatch_root.redistribute()` — recursively distributes the root pouch
+   to children (groups and root-level classes) proportionally to their demand.
+   Groups in turn redistribute to their member classes the same way.
+
+## Demand
+
+Shares say how the disk is split when everybody wants more than they get.  A
+class that has little queued shouldn't hold a portion of the disk it cannot
+use, neither against its siblings nor against the other shards, so what the
+tree actually splits by is demand, worked out per class and per stream on
+every poll:
+
+```
+need   = queued capacity on the stream - tokens already in the pouch
+price  = tokens the disk generates over the poll interval / total demand
+demand = clamp(need / price, 1, shares)
+```
+
+The price of a unit of demand comes from the global bucket: what the disk
+generates over the poll interval, divided by the demand everybody published
+last.  So a class asks for as many units as buy its backlog this poll, never
+less than one, so that it keeps a foothold, and never more than its shares.
+With a backlog larger than its full share can serve, it asks for the shares,
+and the split is the share-proportional one; with a small backlog it asks for
+little and leaves the rest to others.  The tokens a class is given beyond what
+it uses sit in its pouch and count against its need on the next poll, so an
+over-served class winds down by itself.
+
+A group asks for what its active children ask for, capped by its own shares.
+The root publishes the shard's sum to the global bucket, where it becomes the
+consumer's weight, skipping changes below 1/8 of what was published last so
+that a steady workload keeps the shared counter quiet.
+
+**Phase 2 — Dispatch (per-class request drain):**
+
+For each priority class that has queued requests and is plugged (not
+bandwidth-throttled):
+
+```
+for req in class.queue:
+    if class.try_consume(req.cost):
+        req.dispatch()
+    else:
+        break   // out of tokens, wait for next poll
+```
+
+A class runs out of tokens when its portion of the global capacity for this poll
+interval is exhausted.  Remaining requests wait for the next poll, where fresh
+tokens will have accumulated.
+
+## Bandwidth throttling
+
+Independent of the demand-based dispatch budget, each class may have an explicit
+bandwidth cap configured via `io_group::priority_class_data::token_bucket`.
+A `bandwidth_throttler` object monitors consumption against this per-class (and
+optionally per-group) bucket.  When the class exceeds its bandwidth budget:
+
+1. `grab(tokens)` detects a deficit and calls `unplug()` on the class (or group),
+   removing it from dispatch.
+2. A timer is armed for the duration needed to replenish the deficit.
+3. When the timer fires, `try_to_replenish()` re-checks and calls `plug()` to
+   re-enable dispatch.
+
+The plug/unplug mechanism integrates with the token distribution: unplugged
+entities do not receive tokens during redistribution and do not contribute
+their demand to siblings' denominators.
