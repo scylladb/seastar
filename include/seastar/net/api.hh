@@ -447,6 +447,10 @@ struct listen_options {
     //
     // The proxy protocol is defined in https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt
     bool proxy_protocol = false;
+
+    /// With proxy_protocol, how long a new connection has to send its whole proxy
+    /// protocol header. A connection that does not is dropped.
+    std::chrono::milliseconds proxy_protocol_header_timeout = std::chrono::seconds(10);
 };
 
 class network_interface {

@@ -23,6 +23,7 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/net/api.hh>
 
@@ -576,7 +577,7 @@ SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_unspec_family) {
 // 1. Two clients send a proxy-protocol header. Its source port selects shard 1
 //    for the first client and shard 0 for the second. Only the first client
 //    sends data after the header.
-// 2. Shard 0 accepts in arrival order. It reads the first header and moves the
+// 2. Shard 0 reads the first header, which arrives first, and moves the
 //    connection to shard 1. The data stays unread in the socket.
 // 3. Shard 0 reads the second header, so it polls while the moved socket is
 //    readable. Without the fix, the epoll backend then used freed memory, which
@@ -626,4 +627,167 @@ SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_queued_moved_connection) {
     ss1.destroy().get();
 
     BOOST_REQUIRE_EQUAL(data, "data");
+}
+
+// Connects to listen_addr and sends a valid proxy-protocol header with the
+// given source address, and nothing after it.
+static void connect_and_send_header(socket_address listen_addr, socket_address src) {
+    auto header = make_proxy_v2_header(true, 0x21, 0x11, src);
+    auto s = connect(listen_addr).get();
+    auto out = s.output();
+    out.write(header.data(), header.size()).get();
+    out.close().get();
+}
+
+// Reproduces #3895: a connection that has not sent its header must not stop
+// accept() from returning a connection accepted after it.
+SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_idle_connection_does_not_block_accept) {
+    using namespace std::chrono_literals;
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.proxy_protocol = true;
+
+    auto listen_addr = ipv4_addr("127.0.0.1", 12018);
+    server_socket ss = seastar::listen(listen_addr, lo);
+
+    // Connected first, so the kernel queues it first, but sends nothing.
+    auto idle = connect(listen_addr).get();
+    auto expected_remote = ipv4_addr("192.168.1.100", 5000);
+    connect_and_send_header(listen_addr, expected_remote);
+
+    // Without the fix accept() waits for the idle connection's header until
+    // the idle connection is closed.
+    bool idle_closed = false;
+    timer<> close_idle([&] {
+        idle_closed = true;
+        idle.shutdown_output();
+    });
+    close_idle.arm(5s);
+    auto ar = ss.accept().get();
+    BOOST_REQUIRE(!idle_closed);
+    BOOST_REQUIRE_EQUAL(ar.remote_address, socket_address(expected_remote));
+    ss.abort_accept();
+}
+
+// Reproduces #3895: a connection reset before it sends its header must be
+// dropped and must not fail accept().
+SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_reset_connection_does_not_fail_accept) {
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.proxy_protocol = true;
+
+    auto listen_addr = ipv4_addr("127.0.0.1", 12019);
+    server_socket ss = seastar::listen(listen_addr, lo);
+
+    {
+        auto reset = connect(listen_addr).get();
+        // With a zero linger time, closing the socket sends a reset.
+        struct linger l = { .l_onoff = 1, .l_linger = 0 };
+        reset.set_sockopt(SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+    }
+    auto expected_remote = ipv4_addr("192.168.1.100", 5000);
+    connect_and_send_header(listen_addr, expected_remote);
+
+    auto ar = ss.accept().get();
+    BOOST_REQUIRE_EQUAL(ar.remote_address, socket_address(expected_remote));
+    ss.abort_accept();
+}
+
+// Reproduces #3895: a header that arrives in several segments must be read
+// whole.
+SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_fragmented_header) {
+    using namespace std::chrono_literals;
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.proxy_protocol = true;
+
+    auto listen_addr = ipv4_addr("127.0.0.1", 12020);
+    server_socket ss = seastar::listen(listen_addr, lo);
+
+    auto expected_remote = ipv4_addr("192.168.1.100", 5000);
+    auto expected_local = ipv4_addr("10.0.0.1", 8080);
+    auto header = make_proxy_v2_header(true, 0x21, 0x11, expected_remote, expected_local);
+
+    auto accepted = ss.accept();
+    auto s = connect(listen_addr).get();
+    s.set_nodelay(true);
+    auto out = s.output();
+    // Splits both the fixed part (16 bytes) and the address block.
+    for (auto [begin, end] : {std::pair<size_t, size_t>{0, 10}, {10, 20}, {20, header.size()}}) {
+        out.write(header.data() + begin, end - begin).get();
+        out.flush().get();
+        // Lets the server read each segment separately.
+        seastar::sleep(10ms).get();
+    }
+    out.close().get();
+
+    // Without the fix accept() drops the connection and waits for another.
+    timer<> abort_timer([&ss] { ss.abort_accept(); });
+    abort_timer.arm(5s);
+    auto ar = accepted.get();
+    BOOST_REQUIRE_EQUAL(ar.remote_address, socket_address(expected_remote));
+    BOOST_REQUIRE_EQUAL(ar.connection.local_address(), socket_address(expected_local));
+    ss.abort_accept();
+}
+
+// Reproduces #3895: abort_accept() must not wait for a connection that has
+// not sent its header.
+SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_abort_accept_with_idle_connection) {
+    using namespace std::chrono_literals;
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.proxy_protocol = true;
+
+    auto listen_addr = ipv4_addr("127.0.0.1", 12021);
+    server_socket ss = seastar::listen(listen_addr, lo);
+
+    auto idle = connect(listen_addr).get();
+    auto accepted = ss.accept();
+    // Lets accept() take the idle connection from the kernel.
+    seastar::sleep(10ms).get();
+    ss.abort_accept();
+
+    // Without the fix accept() waits for the idle connection's header until
+    // the idle connection is closed.
+    bool idle_closed = false;
+    timer<> close_idle([&] {
+        idle_closed = true;
+        idle.shutdown_output();
+    });
+    close_idle.arm(5s);
+    BOOST_REQUIRE_THROW(accepted.get(), std::system_error);
+    BOOST_REQUIRE(!idle_closed);
+}
+
+// Checks that a connection that does not send its header within
+// listen_options::proxy_protocol_header_timeout is dropped (#3895).
+SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_header_timeout) {
+    using namespace std::chrono_literals;
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.proxy_protocol = true;
+    lo.proxy_protocol_header_timeout = 100ms;
+
+    auto listen_addr = ipv4_addr("127.0.0.1", 12022);
+    server_socket ss = seastar::listen(listen_addr, lo);
+
+    auto accepted = ss.accept();
+    auto idle = connect(listen_addr).get();
+    auto in = idle.input();
+
+    bool idle_closed = false;
+    timer<> close_idle([&] {
+        idle_closed = true;
+        idle.shutdown_input();
+    });
+    close_idle.arm(5s);
+    // Ends when the server drops the connection.
+    auto buf = in.read().get();
+    BOOST_REQUIRE(buf.empty());
+    BOOST_REQUIRE(!idle_closed);
+    in.close().get();
+
+    BOOST_REQUIRE(!accepted.available());
+    ss.abort_accept();
+    BOOST_REQUIRE_THROW(accepted.get(), std::system_error);
 }
