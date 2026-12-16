@@ -458,7 +458,11 @@ public:
 
 class test_file {
 public:
-    enum class pattern { sequential, random };
+    // overwrite: sequential writes over the data already written, wrapping
+    // at its end, without changing the file size. This is how Scylla issues
+    // small writes: the commitlog rewrites pre-allocated, already written
+    // segments in order.
+    enum class pattern { sequential, random, overwrite };
     enum class access_type { read, write };
 private:
     fs::path _dirpath;
@@ -468,15 +472,15 @@ private:
     uint64_t _forced_random_read_io_buffer_size;
 
     std::unique_ptr<position_generator> get_position_generator(size_t buffer_size, pattern access_pattern) {
-        if (access_pattern == pattern::sequential) {
-            return std::make_unique<sequential_issuer>(buffer_size, _file_size);
-        } else {
+        if (access_pattern == pattern::random) {
             return std::make_unique<random_issuer>(buffer_size, _file_size);
+        } else {
+            return std::make_unique<sequential_issuer>(buffer_size, _file_size);
         }
     }
 
     uint64_t calculate_buffer_size(pattern access_pattern, uint64_t buffer_size, uint64_t operation_alignment, access_type io_type) const {
-        if (access_pattern == pattern::random) {
+        if (access_pattern != pattern::sequential) {
             if(io_type == access_type::write && _forced_random_write_io_buffer_size != 0u) {
                 return _forced_random_write_io_buffer_size;
             }
@@ -555,7 +559,7 @@ public:
     future<io_rates> write_workload(size_t buffer_size, pattern access_pattern, unsigned max_os_concurrency, std::chrono::duration<double> duration, std::vector<unsigned>& rates, bool with_warmup = true) {
         buffer_size = calculate_buffer_size(access_pattern, buffer_size, _file.disk_write_dma_alignment(), access_type::write);
         auto worker = std::make_unique<io_worker>(buffer_size, duration, std::make_unique<write_request_issuer>(_file), get_position_generator(buffer_size, access_pattern), rates, with_warmup);
-        bool update_file_size = worker->is_sequential();
+        bool update_file_size = access_pattern == pattern::sequential;
         return do_workload(std::move(worker), max_os_concurrency, update_file_size).then([this] (io_rates r) {
             return _file.flush().then([r = std::move(r)] () mutable {
                 return make_ready_future<io_rates>(std::move(r));
@@ -641,13 +645,13 @@ public:
         });
     }
 
-    future<io_rates> write_random_data(size_t buffer_size, std::chrono::duration<double> duration) {
-        return _iotune_test_file.map_reduce0([buffer_size, this, duration] (test_file& tf) {
+    future<io_rates> write_random_data(size_t buffer_size, std::chrono::duration<double> duration, test_file::pattern access_pattern = test_file::pattern::random) {
+        return _iotune_test_file.map_reduce0([buffer_size, this, duration, access_pattern] (test_file& tf) {
             const auto shard_io_depth = per_shard_io_depth();
             if (shard_io_depth == 0) {
                 return make_ready_future<io_rates>();
             } else {
-                return tf.write_workload(buffer_size, test_file::pattern::random, shard_io_depth, duration, sharded_rates.local());
+                return tf.write_workload(buffer_size, access_pattern, shard_io_depth, duration, sharded_rates.local());
             }
         }, io_rates(), std::plus<io_rates>());
     }
@@ -1056,9 +1060,9 @@ int main(int ac, char** av) {
                 }
                 io_rates best_write_iops, best_read_iops;
                 for (uint64_t buffer_size : buffer_sizes_for_best_iops) {
-                    fmt::print("Measuring random write IOPS: ");
+                    fmt::print("Measuring overwrite IOPS: ");
                     std::cout.flush();
-                    auto write_iops = iotune_tests.write_random_data(buffer_size, duration * 0.1).get();
+                    auto write_iops = iotune_tests.write_random_data(buffer_size, duration * 0.1, test_file::pattern::overwrite).get();
                     rates = iotune_tests.get_sharded_worst_rates().get();
                     fmt::print("{} IOPS{}\n", uint64_t(write_iops.iops), accuracy_msg());
 
