@@ -1651,9 +1651,9 @@ protected:
 
     bool do_flush_submission_ring() {
         if (_has_pending_submissions) {
-            _has_pending_submissions = false;
             _did_work_while_getting_sqe = false;
             io_uring_submit(&_uring);
+            _has_pending_submissions = io_uring_sq_ready(&_uring) > 0;
             return true;
         } else {
             return std::exchange(_did_work_while_getting_sqe, false);
