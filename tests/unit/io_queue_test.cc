@@ -1137,8 +1137,11 @@ SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_other_shard_leaves) {
     // Shard 1: low shares, as much as it can get. Split by shares alone
     // it gets 100/2100 of the disk whenever the high-share class is
     // active, which is often enough to leave it with ~37 MB/s; it must
-    // get what the high-share class leaves instead.
-    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 8, std::chrono::seconds(5), req_size).get().bandwidth();
+    // get what the high-share class leaves instead. A request completes
+    // at the next poll at best, and a poll dispatches at most the 64 KB
+    // of tokens the class can hold, so keep 16 in flight: with fewer the
+    // poll rate caps the bandwidth.
+    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 16, std::chrono::seconds(5), req_size).get().bandwidth();
 
     hi_keep_going = false;
     hi_submitter.get();
@@ -1259,8 +1262,9 @@ SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_quiet_group_leaves) {
             });
     });
 
-    // Shard 1: low shares, as much as it can get
-    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 8, std::chrono::seconds(5), req_size).get().bandwidth();
+    // Shard 1: low shares, as much as it can get. 16 in flight for the
+    // same reason as in the cross-shard test above
+    auto bw_lo = run_and_check_bandwidth(shard1, sg_lo, (bw_limit - hi_bandwidth) * 0.9, 16, std::chrono::seconds(5), req_size).get().bandwidth();
 
     hi_keep_going = false;
     hi_submitter.get();
