@@ -15,6 +15,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+/*
+ * Copyright (C) 2026 Dmitry Kropachev
+ */
+
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/with_timeout.hh>
 #include <seastar/net/ip.hh>
