@@ -1,0 +1,60 @@
+# The cover, for tools/build.py: its sizes, the text of the spine and the
+# back, and the printer's measurements. The front's text (the title,
+# subtitle and author) comes from metadata.yaml, and the picture from
+# art/cover.svg. Lengths are in millimeters.
+
+# The front cover alone (tools/build.py --formats cover): cover.pdf, of the
+# size of the printed book's page, and cover.png, for the e-books, in pixels
+# (Amazon recommends this shape).
+ebook: [1600, 2560]
+
+# The printed book's whole cover, back, spine and front, as one sheet
+# (tools/build.py --gray --formats pdf,print-cover). The measurements are
+# Amazon KDP's, for a paperback with a black-and-white interior on white
+# paper.
+print:
+  trim: [177.8, 254]        # the page: 7 x 10 inches, one of KDP's standard sizes
+  bleed: 3.175              # beyond the trim on every side (0.125 inches)
+  page_thickness: 0.0572    # per page; the spine's width is this times the page count
+  margin: 6.35              # text keeps this far from the trim and the spine's folds
+  spine_text_min_pages: 100 # KDP allows text on the spine from this page count
+  barcode: [50.8, 30.5]     # kept clear at the back's bottom right, for KDP's barcode
+
+spine:
+  title: Asynchronous Programming with Seastar
+  author: Nadav Har'El
+
+# The back, in Markdown: a tagline in large type and the main text. An
+# optional "about:" adds a line in small type at the bottom, beside the
+# barcode. A backslash at the end of a line breaks the line there.
+back:
+  tagline: |
+    Write complex server applications\
+    with high throughput and low latency.
+  text: |
+    Seastar is the open-source C++ framework behind ScyllaDB, Redpanda and
+    other systems that get the most out of modern hardware. It runs one
+    thread on each core, shares nothing between them, and does all its
+    work asynchronously. This book teaches you to write server
+    applications with it, starting from your first Seastar program.
+
+    Rather than a collection of unrelated examples, the book builds one
+    program from chapter to chapter: Shoal, a key-value server compatible
+    with Redis. It starts as a small server on one core. By the end of the
+    book, it is sharded across all cores, stores its data on disk,
+    replicates it to another server, and reports metrics. Every version
+    is a complete program that builds, runs and passes its tests.
+
+    You'll learn how to:
+
+    - write asynchronous code with coroutines, futures and Seastar threads;
+    - divide an application into shards that share nothing, and pass
+      work between them;
+    - serve the network and the disk, with an I/O scheduler that keeps
+      latency low while the disks are busy;
+    - keep workloads apart with scheduling groups, and find and fix
+      stalls;
+    - test, debug, profile and deploy Seastar applications.
+
+    The book is for programmers who know C++. It assumes no experience
+    with asynchronous programming or with Seastar.

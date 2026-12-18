@@ -1,0 +1,44 @@
+# Shoal version 0, as changes to version 1. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+10c
+add_executable(shoal main.cc)
+.
+=== delete commands.cc
+=== delete commands.hh
+=== change main.cc
+89,90d
+52,80c
+    shoal_log.info("Shoal starting on {} shards, port {}",
+                   this_smp_shard_count(), opts.port);
+    co_await smp::invoke_on_all([] {
+        shoal_log.debug("shard {} is ready", this_shard_id());
+    });
+    shoal_log.info("Shoal version 0 can't serve anything yet; exiting");
+.
+22,48c
+// end snippet: options
+.
+17a
+// snippet: options
+.
+16a
+// end snippet: logger
+.
+15a
+using namespace seastar;
+
+// snippet: logger
+.
+13,14d
+10,11d
+5,8c
+#include <seastar/core/smp.hh>
+#include <seastar/util/log.hh>
+.
+1,2c
+// Shoal, version 0: the skeleton of a Seastar server. It reads its options,
+// starts on every shard, logs what it found, and exits.
+.
+=== delete resp.cc
+=== delete resp.hh
+=== delete shoal.hh
