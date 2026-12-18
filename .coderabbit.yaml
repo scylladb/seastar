@@ -15,6 +15,14 @@ reviews:
   # No poem in the walkthrough, and no fortune cookie while the review runs.
   poem: false
   in_progress_fortune: false
+  # Request changes for blocking findings, and approve the pull request
+  # once they are resolved, the latest commit is reviewed, and pre-merge
+  # checks pass.
+  auto_approvals:
+    enabled: true
+    # Let authors use "@coderabbitai approve" and "@coderabbitai resolve"
+    # on their own pull requests.
+    allow_author_approval: true
 chat:
   # No ASCII/emoji art in chat replies.
   art: false
