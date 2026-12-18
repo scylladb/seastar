@@ -31,6 +31,7 @@
 #pragma once
 
 #include <seastar/core/sstring.hh>
+#include <functional>
 #include <string_view>
 #include <strings.h>
 #include <seastar/http/common.hh>
@@ -338,6 +339,9 @@ public:
      * when sending the contents of some other input_stream or when the body is available as a
      * collection of memory buffers. Message would use chunked transfer encoding.
      *
+     * The client calls the function once per attempt to send the request, so if the request can
+     * be retried, the function must be able to write the whole body again each time it's called.
+     *
      */
     void write_body(const sstring& content_type, http::body_writer_type&& body_writer);
 
@@ -346,12 +350,16 @@ public:
      *
      * The same as above, but the caller can only .write() data into the stream, it will be
      * closed (and flushed) automatically after the writer fn resolves
+     *
+     * The writer is kept in the request and is called once per attempt to send it, see above
+     * for what it means for a request that can be retried.
      */
     template <typename W>
     requires std::is_invocable_r_v<future<>, W, output_stream<char>&>
     void write_body(const sstring& content_type, W&& body_writer) {
-        write_body(content_type, [body_writer = std::move(body_writer)] (output_stream<char>&& out) mutable -> future<> {
-            return util::write_to_stream_and_close(std::move(out), std::move(body_writer));
+        write_body(content_type, [body_writer = std::forward<W>(body_writer)] (output_stream<char>&& out) mutable -> future<> {
+            // The writer stays here to serve the next attempt if the request is retried
+            return util::write_to_stream_and_close(std::move(out), std::ref(body_writer));
         });
     }
 
@@ -376,6 +384,9 @@ public:
      * If the body_writer doesn't generate enough bytes into the stream or tries to put more data into
      * the stream, sending the request would resolve with exceptional future.
      *
+     * The client calls the function once per attempt to send the request, so if the request can
+     * be retried, the function must be able to write the whole body again each time it's called.
+     *
      */
     void write_body(const sstring& content_type, size_t len, http::body_writer_type&& body_writer);
 
@@ -384,12 +395,16 @@ public:
      *
      * The same as above, but the caller can only .write() data into the stream, it will be
      * closed (and flushed) automatically after the writer fn resolves
+     *
+     * The writer is kept in the request and is called once per attempt to send it, see above
+     * for what it means for a request that can be retried.
      */
     template <typename W>
     requires std::is_invocable_r_v<future<>, W, output_stream<char>&>
     void write_body(const sstring& content_type, size_t len, W&& body_writer) {
-        write_body(content_type, len, [body_writer = std::move(body_writer)] (output_stream<char>&& out) mutable -> future<> {
-            return util::write_to_stream_and_close(std::move(out), std::move(body_writer));
+        write_body(content_type, len, [body_writer = std::forward<W>(body_writer)] (output_stream<char>&& out) mutable -> future<> {
+            // The writer stays here to serve the next attempt if the request is retried
+            return util::write_to_stream_and_close(std::move(out), std::ref(body_writer));
         });
     }
 
