@@ -256,7 +256,9 @@ bool seastar::net::ipv6_address::is_unspecified() const noexcept {
     return std::all_of(ip.begin(), ip.end(), [](uint8_t b) { return b == 0; });
 }
 
-std::ostream& seastar::net::operator<<(std::ostream& os, const ipv4_address& a) {
+namespace seastar::net {
+
+std::ostream& operator<<(std::ostream& os, const ipv4_address& a) {
     auto ip = a.ip;
     fmt::print(os, "{:d}.{:d}.{:d}.{:d}",
             (ip >> 24) & 0xff,
@@ -266,9 +268,11 @@ std::ostream& seastar::net::operator<<(std::ostream& os, const ipv4_address& a) 
     return os;
 }
 
-std::ostream& seastar::net::operator<<(std::ostream& os, const ipv6_address& a) {
+std::ostream& operator<<(std::ostream& os, const ipv6_address& a) {
     char buffer[64];
     return os << ::inet_ntop(AF_INET6, a.ip.data(), buffer, sizeof(buffer));
+}
+
 }
 
 seastar::ipv6_addr::ipv6_addr(const ipv6_bytes& b, uint16_t p) noexcept
@@ -345,7 +349,9 @@ bool seastar::socket_address::is_wildcard() const noexcept {
     }
 }
 
-std::ostream& seastar::net::operator<<(std::ostream& os, const inet_address& addr) {
+namespace seastar::net {
+
+std::ostream& operator<<(std::ostream& os, const inet_address& addr) {
     char buffer[64];
     os << inet_ntop(int(addr.in_family()), addr.data(), buffer, sizeof(buffer));
     if (addr.scope() != inet_address::invalid_scope) {
@@ -354,7 +360,7 @@ std::ostream& seastar::net::operator<<(std::ostream& os, const inet_address& add
     return os;
 }
 
-std::ostream& seastar::net::operator<<(std::ostream& os, const inet_address::family& f) {
+std::ostream& operator<<(std::ostream& os, const inet_address::family& f) {
     switch (f) {
     case inet_address::family::INET:
         os << "INET";
@@ -368,12 +374,18 @@ std::ostream& seastar::net::operator<<(std::ostream& os, const inet_address::fam
     return os;
 }
 
-std::ostream& seastar::operator<<(std::ostream& os, const ipv4_addr& a) {
+}
+
+namespace seastar {
+
+std::ostream& operator<<(std::ostream& os, const ipv4_addr& a) {
     return os << seastar::socket_address(a);
 }
 
-std::ostream& seastar::operator<<(std::ostream& os, const ipv6_addr& a) {
+std::ostream& operator<<(std::ostream& os, const ipv6_addr& a) {
     return os << seastar::socket_address(a);
+}
+
 }
 
 size_t std::hash<seastar::net::inet_address>::operator()(const seastar::net::inet_address& a) const {

@@ -410,6 +410,29 @@ public:
         return _p < x._p;
     }
 
+    friend bool operator==(const lw_shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() == nullptr;
+    }
+
+    friend bool operator==(std::nullptr_t, const lw_shared_ptr& y) noexcept {
+        return nullptr == y.get();
+    }
+
+    friend bool operator!=(const lw_shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() != nullptr;
+    }
+
+    friend bool operator!=(std::nullptr_t, const lw_shared_ptr& y) noexcept {
+        return nullptr != y.get();
+    }
+
+    friend std::ostream& operator<<(std::ostream& out, const lw_shared_ptr& p) {
+        if (!p) {
+            return out << "null";
+        }
+        return out << *p;
+    }
+
     template <typename U>
     friend class lw_shared_ptr;
 
@@ -456,15 +479,6 @@ inline
 lw_shared_ptr<const T>
 enable_lw_shared_from_this<T>::shared_from_this() const noexcept {
     return lw_shared_ptr<const T>(const_cast<enable_lw_shared_from_this*>(this));
-}
-
-template <typename T>
-inline
-std::ostream& operator<<(std::ostream& out, const lw_shared_ptr<T>& p) {
-    if (!p) {
-        return out << "null";
-    }
-    return out << *p;
 }
 
 // Polymorphic shared pointer class
@@ -616,6 +630,91 @@ public:
         }
     }
 
+    template <typename U>
+    friend bool operator==(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() == y.get();
+    }
+
+    friend bool operator==(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() == nullptr;
+    }
+
+    friend bool operator==(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr == y.get();
+    }
+
+    template <typename U>
+    friend bool operator!=(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() != y.get();
+    }
+
+    friend bool operator!=(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() != nullptr;
+    }
+
+    friend bool operator!=(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr != y.get();
+    }
+
+    template <typename U>
+    friend bool operator<(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() < y.get();
+    }
+
+    friend bool operator<(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() < nullptr;
+    }
+
+    friend bool operator<(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr < y.get();
+    }
+
+    template <typename U>
+    friend bool operator<=(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() <= y.get();
+    }
+
+    friend bool operator<=(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() <= nullptr;
+    }
+
+    friend bool operator<=(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr <= y.get();
+    }
+
+    template <typename U>
+    friend bool operator>(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() > y.get();
+    }
+
+    friend bool operator>(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() > nullptr;
+    }
+
+    friend bool operator>(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr > y.get();
+    }
+
+    template <typename U>
+    friend bool operator>=(const shared_ptr& x, const shared_ptr<U>& y) noexcept {
+        return x.get() >= y.get();
+    }
+
+    friend bool operator>=(const shared_ptr& x, std::nullptr_t) noexcept {
+        return x.get() >= nullptr;
+    }
+
+    friend bool operator>=(std::nullptr_t, const shared_ptr& y) noexcept {
+        return nullptr >= y.get();
+    }
+
+    friend std::ostream& operator<<(std::ostream& out, const shared_ptr& p) {
+        if (!p) {
+            return out << "null";
+        }
+        return out << *p;
+    }
+
     template <bool esft>
     struct make_helper;
 
@@ -722,167 +821,199 @@ enable_shared_from_this<T>::shared_from_this() const noexcept {
     return shared_ptr<const T>(unconst);
 }
 
+// Deprecated: the operators are hidden friends of shared_ptr and
+// lw_shared_ptr. These overloads only keep code that names them (as in
+// `seastar::operator==(a, b)` or `using seastar::operator==;`) compiling
+// during the transition; an operator expression prefers the friends.
+
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator==(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() == y.get();
+    return x == y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator==(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() == nullptr;
+    return x == nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator==(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr == y.get();
+    return nullptr == y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator==(const lw_shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() == nullptr;
+    return x == nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator==(std::nullptr_t, const lw_shared_ptr<T>& y) noexcept {
-    return nullptr == y.get();
+    return nullptr == y;
 }
 
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator!=(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() != y.get();
+    return x != y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator!=(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() != nullptr;
+    return x != nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator!=(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr != y.get();
+    return nullptr != y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator!=(const lw_shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() != nullptr;
+    return x != nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator!=(std::nullptr_t, const lw_shared_ptr<T>& y) noexcept {
-    return nullptr != y.get();
+    return nullptr != y;
 }
 
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() < y.get();
+    return x < y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() < nullptr;
+    return x < nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr < y.get();
+    return nullptr < y;
 }
 
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<=(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() <= y.get();
+    return x <= y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<=(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() <= nullptr;
+    return x <= nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator<=(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr <= y.get();
+    return nullptr <= y;
 }
 
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() > y.get();
+    return x > y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() > nullptr;
+    return x > nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr > y.get();
+    return nullptr > y;
 }
 
 template <typename T, typename U>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>=(const shared_ptr<T>& x, const shared_ptr<U>& y) noexcept {
-    return x.get() >= y.get();
+    return x >= y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>=(const shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() >= nullptr;
+    return x >= nullptr;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 bool
 operator>=(std::nullptr_t, const shared_ptr<T>& y) noexcept {
-    return nullptr >= y.get();
+    return nullptr >= y;
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 inline
 std::ostream& operator<<(std::ostream& out, const shared_ptr<T>& p) {
-    if (!p) {
-        return out << "null";
-    }
-    return out << *p;
+    return out << p;
+}
+
+template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline
+std::ostream& operator<<(std::ostream& out, const lw_shared_ptr<T>& p) {
+    return out << p;
 }
 
 template<typename T>

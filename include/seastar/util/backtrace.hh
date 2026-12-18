@@ -37,6 +37,7 @@
 #include <variant>
 #include <boost/container/static_vector.hpp>
 #include <seastar/core/internal/fmt.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -49,9 +50,18 @@ struct shared_object {
 struct frame {
     const shared_object* so;
     uintptr_t addr;
+
+    friend bool operator==(const frame& a, const frame& b) noexcept;
 };
 
-bool operator==(const frame& a, const frame& b) noexcept;
+// Deprecated: operator== is a hidden friend of frame. This overload only keeps
+// code that names it (as in `seastar::operator==(a, b)`) compiling during the
+// transition; an operator expression prefers the friend.
+template <std::same_as<frame> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator==(const T& a, const T& b) noexcept {
+    return a == b;
+}
 
 
 // If addr doesn't seem to belong to any of the provided shared objects, it
@@ -184,7 +194,18 @@ public:
     bool operator!=(const tasktrace& o) const noexcept {
         return !(*this == o);
     }
+
+    friend std::ostream& operator<<(std::ostream& out, const tasktrace& b);
 };
+
+// Deprecated: operator<< is a hidden friend of tasktrace. This overload only
+// keeps code that names it (as in `seastar::operator<<(os, t)`) compiling
+// during the transition; an operator expression prefers the friend.
+template <std::same_as<tasktrace> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& out, const T& b) {
+    return out << b;
+}
 
 }
 
@@ -233,8 +254,6 @@ tasktrace current_tasktrace() noexcept;
 
 // Collects backtrace only within the currently executing task.
 simple_backtrace current_backtrace_tasklocal() noexcept;
-
-std::ostream& operator<<(std::ostream& out, const tasktrace& b);
 
 namespace internal {
 

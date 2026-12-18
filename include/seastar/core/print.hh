@@ -37,7 +37,24 @@ namespace seastar {
 template <typename TimePoint>
 struct usecfmt_wrapper {
     TimePoint val;
+
+    friend std::ostream& operator<<(std::ostream& os, usecfmt_wrapper tp) {
+        auto usec = std::chrono::duration_cast<std::chrono::microseconds>(tp.val.time_since_epoch()).count();
+        std::ostream tmp(os.rdbuf());
+        tmp << std::setw(12) << (usec / 1000000) << "." << std::setw(6) << std::setfill('0') << (usec % 1000000);
+        return os;
+    }
 };
+
+// Deprecated: operator<< is a hidden friend of usecfmt_wrapper. This overload
+// only keeps code that names it (as in `seastar::operator<<(os, w)`) compiling
+// during the transition; an operator expression prefers the friend.
+template <typename Clock, typename Rep, typename Period>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+std::ostream&
+operator<<(std::ostream& os, usecfmt_wrapper<std::chrono::time_point<Clock, std::chrono::duration<Rep, Period>>> tp) {
+    return os << tp;
+}
 
 template <typename TimePoint>
 inline
@@ -45,15 +62,6 @@ usecfmt_wrapper<TimePoint>
 usecfmt(TimePoint tp) {
     return { tp };
 };
-
-template <typename Clock, typename Rep, typename Period>
-std::ostream&
-operator<<(std::ostream& os, usecfmt_wrapper<std::chrono::time_point<Clock, std::chrono::duration<Rep, Period>>> tp) {
-    auto usec = std::chrono::duration_cast<std::chrono::microseconds>(tp.val.time_since_epoch()).count();
-    std::ostream tmp(os.rdbuf());
-    tmp << std::setw(12) << (usec / 1000000) << "." << std::setw(6) << std::setfill('0') << (usec % 1000000);
-    return os;
-}
 
 template <typename... A>
 void

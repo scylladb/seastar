@@ -1563,6 +1563,12 @@ private:
     friend class shared_future;
     template <bool, typename>
     friend struct internal::awaiter;
+
+    // Defined here, rather than at namespace scope, so that it is found
+    // only by argument-dependent lookup on a future.
+    friend auto operator co_await(future&& f) noexcept {
+        return internal::awaiter<true, T>(std::move(f));
+    }
 public:
     /// \brief The data type carried by the future.
     using value_type = internal::future_stored_type_t<T>;
