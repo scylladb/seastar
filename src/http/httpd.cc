@@ -32,6 +32,7 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/core/queue.hh>
 #include <seastar/core/when_all.hh>
+#include <seastar/core/internal/run_in_background.hh>
 #include <seastar/core/metrics.hh>
 #include <ranges>
 
@@ -42,6 +43,7 @@
 #include <seastar/util/log.hh>
 #include <seastar/util/string_utils.hh>
 #include <seastar/coroutine/switch_to.hh>
+#include <seastar/util/defer.hh>
 
 
 using namespace std::chrono_literals;
@@ -123,12 +125,40 @@ future<> connection::start_response() {
     });
 }
 
+// The wait for the end of a connection's input can end after the server stopped
+// and after the application destroyed the request scheduling group. Thus the wait
+// and its continuations are made in the default group.
+template <typename Func>
+static void in_default_scheduling_group(Func&& func) {
+    auto* sg = seastar::internal::current_scheduling_group_ptr();
+    auto prev = std::exchange(*sg, default_scheduling_group());
+    auto restore = defer([sg, prev] () noexcept { *sg = prev; });
+    func();
+}
+
 connection::~connection() {
+    if (!_input_shut_down.available()) {
+        // The wait for the end of the input has no cancel, and the socket must live
+        // until the wait ends. process() shut the input down, so on a plain socket the
+        // wait ends at the next reactor poll. A TLS socket shuts its transport down
+        // only after its closing handshake, up to tls::tls_options::bye_timeout later.
+        // A background task keeps the socket until then, so that the server does not
+        // wait for it.
+        in_default_scheduling_group([this] {
+            seastar::internal::run_in_background(std::move(_input_shut_down).finally([fd = std::move(_fd)] {}));
+        });
+    }
     --_server._current_connections;
     _server._connections.erase(_server._connections.iterator_to(*this));
 }
 
 void connection::on_new_connection() {
+    if (_server.get_client_gone_detection()) {
+        // Not in process(): stop() can shut the input down before process() starts,
+        // and the flag must record that. Before the connection is registered,
+        // because a constructor that throws does not run the destructor.
+        _client_gone = make_lw_shared<client_gone_state>();
+    }
     ++_server._total_connections;
     ++_server._current_connections;
     _fd.set_nodelay(true);
@@ -217,6 +247,7 @@ future<> connection::read_one() {
 
         req->_server_address = this->_server_addr;
         req->_client_address = this->_client_addr;
+        req->client_gone = _client_gone ? &_client_gone->client_gone : nullptr;
 
         if (_tls) {
             req->protocol_name = "https";
@@ -329,6 +360,19 @@ future<> connection::read_one() {
 }
 
 future<> connection::process() {
+    if (_client_gone) {
+        // POLLRDHUP: the client closed or reset the connection, or shut down its
+        // sending side. The server's own input shutdown causes the same event.
+        in_default_scheduling_group([this] {
+            _input_shut_down = _fd.wait_input_shutdown().then([state = _client_gone] {
+                if (!state->own_shutdown) {
+                    state->client_gone.request_abort();
+                }
+            }).handle_exception([] (std::exception_ptr ex) {
+                hlogger.debug("Waiting for the input to shut down failed: {}", seastar::formattable(ex));
+            });
+        });
+    }
     // Launch read and write "threads" simultaneously:
     return when_all(read(), respond()).then(
             [] (std::tuple<future<>, future<>> joined) {
@@ -344,6 +388,11 @@ future<> connection::process() {
         }
         return make_ready_future<>();
     }).finally([this]{
+        if (_client_gone) {
+            // Shut the input down, so that the wait for it ends. On the native stack,
+            // the close of the input stream does not shut the input down.
+            shutdown_input();
+        }
         return _read_buf.close().handle_exception([](std::exception_ptr e) {
             hlogger.debug("Close exception encountered: {}", seastar::formattable(e));
         });
@@ -368,8 +417,15 @@ future<> connection::prepare() {
     }
 }
 
-void connection::shutdown() {
+void connection::shutdown_input() {
+    if (_client_gone) {
+        _client_gone->own_shutdown = true;
+    }
     _fd.shutdown_input();
+}
+
+void connection::shutdown() {
+    shutdown_input();
     _fd.shutdown_output();
 }
 
@@ -385,7 +441,7 @@ void connection::stop_reading() {
     }
     // Idle between requests, which means it is parked in read() and would stay there
     // until its client sent something or gave up. Wake it.
-    _fd.shutdown_input();
+    shutdown_input();
 }
 
 void connection::request_read() {
@@ -394,7 +450,7 @@ void connection::request_read() {
     }
     if (_stop_reading) {
         // Draining, and this was the last request this connection will read.
-        _fd.shutdown_input();
+        shutdown_input();
     }
 }
 
@@ -457,6 +513,14 @@ size_t http_server::get_request_size_limit() const {
 
 void http_server::set_request_size_limit(size_t limit) {
     _request_size_limit = limit;
+}
+
+bool http_server::get_client_gone_detection() const {
+    return _client_gone_detection;
+}
+
+void http_server::set_client_gone_detection(bool b) {
+    _client_gone_detection = b;
 }
 
 bool http_server::get_content_streaming() const {
