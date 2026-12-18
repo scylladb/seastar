@@ -1686,6 +1686,62 @@ SEASTAR_TEST_CASE(test_client_retry_request) {
     });
 }
 
+// The client sends the very same request again when it retries, so the writer that
+// was given to write_body() runs once per attempt and must produce the body each time.
+SEASTAR_TEST_CASE(test_client_retry_request_with_body_writer) {
+    return seastar::async([] {
+        for (bool chunked : {false, true}) {
+            loopback_connection_factory lcf(1);
+            auto ss = lcf.get_server_socket();
+            const sstring body("a body to send twice");
+            // What the request ends with: the body itself or the last chunk that follows it
+            const sstring tail(chunked ? "\r\n0\r\n\r\n" : body);
+
+            auto serve = [&] (sstring reply) {
+                auto sk = ss.accept().get().connection;
+                input_stream<char> in = sk.input();
+                sstring req;
+                while (!req.ends_with(tail)) {
+                    auto r = in.read().get();
+                    BOOST_REQUIRE_MESSAGE(!r.empty(), "request ended early");
+                    req += sstring(r.get(), r.size());
+                }
+                // Not fatal, the client is waiting for the reply
+                BOOST_CHECK_MESSAGE(req.find(body) != sstring::npos, "request has no body");
+                output_stream<char> out = sk.output();
+                out.write(reply).get();
+                out.flush().get();
+                out.close().get();
+            };
+            future<> server = seastar::async([&] {
+                serve("HTTTT"); // unparseable response, makes the client retry
+                serve("HTTP/1.1 200 OK\r\nHost: localhost\r\n\r\n");
+            });
+
+            future<> client = seastar::async([&] {
+                auto cln = http::client(std::make_unique<loopback_http_factory>(lcf), 2, http::client::retry_requests::yes);
+                auto close = deferred_close(cln);
+                auto req = http::request::make("PUT", "test", "/test");
+                auto writer = [data = sstring(body)] (output_stream<char>& out) {
+                    return out.write(data);
+                };
+                if (chunked) {
+                    req.write_body("txt", std::move(writer));
+                } else {
+                    req.write_body("txt", body.size(), std::move(writer));
+                }
+                cln.make_request(std::move(req), [] (const http::reply&, input_stream<char>&&) {
+                    return make_ready_future<>();
+                }, http::reply::status_type::ok).get();
+            });
+
+            auto [c, s] = when_all(std::move(client), std::move(server)).get();
+            BOOST_CHECK_NO_THROW(c.get());
+            BOOST_CHECK_NO_THROW(s.get());
+        }
+    });
+}
+
 // The handler leaves the body unread, and the peer that would have received an
 // error reply is the one that went away, so the only thing a truncated request
 // body decides is that the connection cannot be reused.
