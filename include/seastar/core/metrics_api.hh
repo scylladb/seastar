@@ -442,6 +442,7 @@ class impl {
     value_map _value_map;
     config _config;
     bool _dirty = true;
+    bool _propagate_new_labels = false;
     shared_ptr<metric_metadata> _metadata;
     std::set<sstring> _labels;
     std::vector<std::deque<metric_function>> _current_metrics;
@@ -462,6 +463,22 @@ public:
 
     register_ref add_registration(const metric_id& id, const metric_type& type, metric_function f, const description& d, bool enabled, skip_when_empty skip, const std::vector<std::string>& aggregate_labels,
             internal::collector_base* collector = nullptr);
+    /*!
+     * \brief add label names to the set of labels known to this shard
+     */
+    void add_labels(const std::set<sstring>& labels);
+
+    /*!
+     * \brief send the label names of this shard to the other shards
+     *
+     * After this call, a registration or a relabeling on this shard that adds
+     * a label name also sends the name to the other shards.
+     * metrics::configure() calls this function on every shard.
+     *
+     * \return a future that resolves when the other shards have the label
+     * names that this shard has now.
+     */
+    future<> propagate_labels();
     internalized_labels_ref internalize_labels(labels_type labels);
     void remove_registration(const metric_id& id);
     future<> stop() {
@@ -504,6 +521,7 @@ public:
     void update_aggregate(metric_family_info& mf) const noexcept;
 
 private:
+    void register_labels(const labels_type& labels);
     void gc_internalized_labels();
     bool apply_relabeling(const relabel_config& rc, metric_info& info);
 };
@@ -548,6 +566,15 @@ struct options : public program_options::option_group {
 
 /*!
  * \brief set the metrics configuration
+ *
+ * This function also sends the label names of each shard to all other
+ * shards. The returned future resolves when all shards have these names.
+ * After that, a registration or a relabeling that adds a label name sends
+ * the name to all other shards in the background. Thus, after the names
+ * arrive, the label filters of a Prometheus request give the same result
+ * on every shard.
+ *
+ * `app_template` calls this function at startup.
  */
 future<> configure(const options& opts);
 
