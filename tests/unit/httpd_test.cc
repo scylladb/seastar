@@ -50,6 +50,8 @@
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/net/tls.hh>
+#include <seastar/core/posix.hh>
+#include <seastar/core/sleep.hh>
 
 using namespace seastar;
 using namespace httpd;
@@ -4144,12 +4146,16 @@ SEASTAR_TEST_CASE(test_aborting_a_listener_drains_a_keep_alive_request_in_flight
     return seastar::async([] {
         promise<> handler_entered;
         promise<> let_handler_finish;
+        bool client_gone_aborted = true;
 
         http_server server("test");
+        server.set_client_gone_detection(true);
         server._routes.put(GET, "/test", new function_handler(
-                [&] (std::unique_ptr<http::request>, std::unique_ptr<http::reply> rep) -> future<std::unique_ptr<http::reply>> {
+                [&] (std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) -> future<std::unique_ptr<http::reply>> {
             handler_entered.set_value();
             co_await let_handler_finish.get_future();
+            // The drain shuts the input down, but the client is still connected.
+            client_gone_aborted = req->client_gone->abort_requested();
             rep->write_body("txt", sstring("drained"));
             co_return rep;
         }, "txt"));
@@ -4180,6 +4186,7 @@ SEASTAR_TEST_CASE(test_aborting_a_listener_drains_a_keep_alive_request_in_flight
         // The reply is sent, and then the connection goes away rather than waiting for a
         // request that is never coming.
         served.get();
+        BOOST_REQUIRE(!client_gone_aborted);
         BOOST_REQUIRE(input.read().get().size() != 0);
 
         input.close().get();
@@ -4433,4 +4440,184 @@ SEASTAR_TEST_CASE(test_deprecated_listeners_view_still_works) {
         lcf.destroy_all_shards().get();
     });
 }
+
+// The handler of /test holds its request for `hold`. It returns earlier when
+// client_gone is aborted.
+struct client_gone_probe {
+    promise<> entered;
+    promise<> left;
+    // Whether client_gone ended the hold.
+    bool aborted = false;
+};
+
+static void put_client_gone_route(http_server& server, client_gone_probe& probe, std::chrono::milliseconds hold) {
+    server.set_client_gone_detection(true);
+    server._routes.put(GET, "/test", new function_handler(
+            [&probe, hold] (std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) -> future<std::unique_ptr<http::reply>> {
+        probe.entered.set_value();
+        try {
+            co_await sleep_abortable(hold, *req->client_gone);
+        } catch (const abort_requested_exception&) {
+            probe.aborted = true;
+        }
+        probe.left.set_value();
+        rep->write_body("txt", sstring("done"));
+        co_return rep;
+    }, "txt"));
+}
+
+static socket_address listen_for_client_gone(http_server& server, bool tls) {
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.set_fixed_cpu(this_shard_id());
+    tls::credentials_builder b;
+    if (tls) {
+        b.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    }
+    server.listen(socket_address(ipv4_addr("127.0.0.1", 0)), lo, tls ? b.build_server_credentials() : nullptr).get();
+    return server.listening_addresses().front();
+}
+
+static connected_socket connect_for_client_gone(socket_address addr, bool tls) {
+    if (!tls) {
+        return connect(addr).get();
+    }
+    tls::credentials_builder b;
+    b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+    // Close the transport at once, without the closing handshake, as a client
+    // that goes away does.
+    return tls::connect(b.build_certificate_credentials(), addr,
+            tls::tls_options{.server_name = sstring("test.scylladb.org"), .bye_timeout = std::chrono::seconds(0)}).get();
+}
+
+static void send_test_request(output_stream<char>& output) {
+    output.write(sstring("GET /test HTTP/1.1\r\nHost: test\r\n\r\n")).get();
+    output.flush().get();
+}
+
+static void close_ignoring_errors(input_stream<char>& input, output_stream<char>& output) {
+    output.close().handle_exception([] (std::exception_ptr) {}).get();
+    input.close().handle_exception([] (std::exception_ptr) {}).get();
+}
+
+// A client that closes its connection while its request is in the handler
+// aborts client_gone.
+static void test_client_close_aborts_the_handler(bool tls) {
+    http_server server("test");
+    client_gone_probe probe;
+    put_client_gone_route(server, probe, std::chrono::seconds(30));
+    auto c_socket = connect_for_client_gone(listen_for_client_gone(server, tls), tls);
+    auto input = c_socket.input();
+    auto output = c_socket.output();
+    send_test_request(output);
+    probe.entered.get_future().get();
+
+    close_ignoring_errors(input, output);
+    with_timeout(timer<>::clock::now() + std::chrono::seconds(10), probe.left.get_future()).get();
+    BOOST_REQUIRE(probe.aborted);
+    server.stop().get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_close_aborts_the_handler_plain) {
+    test_client_close_aborts_the_handler(false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_close_aborts_the_handler_tls) {
+    test_client_close_aborts_the_handler(true);
+}
+
+// A client that resets its connection aborts client_gone too. The client is a
+// plain POSIX socket: with SO_LINGER 0, its close sends an RST and no FIN.
+SEASTAR_THREAD_TEST_CASE(test_client_reset_aborts_the_handler) {
+    http_server server("test");
+    client_gone_probe probe;
+    put_client_gone_route(server, probe, std::chrono::seconds(30));
+    auto addr = listen_for_client_gone(server, false);
+
+    {
+        auto fd = file_desc::socket(AF_INET, SOCK_STREAM, 0);
+        fd.connect(addr.u.sa, addr.length());
+        const sstring request("GET /test HTTP/1.1\r\nHost: test\r\n\r\n");
+        BOOST_REQUIRE_EQUAL(fd.write(request.data(), request.size()).value_or(0), request.size());
+        probe.entered.get_future().get();
+        fd.setsockopt(SOL_SOCKET, SO_LINGER, linger{.l_onoff = 1, .l_linger = 0});
+    }
+
+    with_timeout(timer<>::clock::now() + std::chrono::seconds(10), probe.left.get_future()).get();
+    BOOST_REQUIRE(probe.aborted);
+    server.stop().get();
+}
+
+// stop() shuts the input of a connection down while its request is in the
+// handler. That is the server's doing, so client_gone stays as it is, also when
+// the client closes after stop(). The request runs in a scheduling group that the
+// test destroys after stop(), while the wait for the end of a TLS input can still
+// be pending: the wait must not run in that group.
+static void test_server_stop_does_not_abort_the_handler(bool tls, bool client_closes_after_stop) {
+    auto sg = create_scheduling_group("test-client-gone", 100).get();
+    http_server server("test");
+    server.set_request_scheduling_group(sg);
+    client_gone_probe probe;
+    put_client_gone_route(server, probe, std::chrono::milliseconds(300));
+    auto c_socket = connect_for_client_gone(listen_for_client_gone(server, tls), tls);
+    auto input = c_socket.input();
+    auto output = c_socket.output();
+    send_test_request(output);
+    probe.entered.get_future().get();
+
+    auto stopped = server.stop();
+    if (client_closes_after_stop) {
+        close_ignoring_errors(input, output);
+    }
+    // stop() waits for the handler, but not for the TLS closing handshake, which
+    // can take up to bye_timeout (10 seconds).
+    with_timeout(timer<>::clock::now() + std::chrono::seconds(5), std::move(stopped)).get();
+    BOOST_REQUIRE(!probe.aborted);
+    destroy_scheduling_group(sg).get();
+    if (!client_closes_after_stop) {
+        close_ignoring_errors(input, output);
+    }
+    // Let a pending wait end after its scheduling group is gone.
+    seastar::sleep(std::chrono::milliseconds(100)).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_server_stop_does_not_abort_the_handler_plain) {
+    test_server_stop_does_not_abort_the_handler(false, false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_server_stop_does_not_abort_the_handler_tls) {
+    test_server_stop_does_not_abort_the_handler(true, false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_server_stop_does_not_abort_the_handler_tls_client_closes) {
+    test_server_stop_does_not_abort_the_handler(true, true);
+}
+
+// Without client_gone detection, client_gone is null. With it, requests that
+// complete on a kept-alive connection see client_gone not aborted.
+SEASTAR_THREAD_TEST_CASE(test_client_gone_detection_setting) {
+    for (bool detection : {false, true}) {
+        http_server server("test");
+        server.set_client_gone_detection(detection);
+        std::vector<bool> seen;
+        server._routes.put(GET, "/test", new function_handler([&seen] (const_req req) {
+            seen.push_back(req.client_gone && !req.client_gone->abort_requested());
+            return "done";
+        }, "txt"));
+        http::client cln(listen_for_client_gone(server, false));
+        for (int i = 0; i < 2; ++i) {
+            cln.make_request(http::request::make("GET", "test", "/test"), [] (const http::reply&, input_stream<char>&& in) {
+                return seastar::async([in = std::move(in)] () mutable {
+                    util::skip_entire_stream(in).get();
+                    in.close().get();
+                });
+            }).get();
+        }
+        BOOST_REQUIRE_EQUAL(cln.total_new_connections_nr(), 1);
+        cln.close().get();
+        server.stop().get();
+        BOOST_REQUIRE(seen == std::vector<bool>(2, detection));
+    }
+}
+
 #pragma GCC diagnostic pop
