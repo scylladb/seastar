@@ -770,6 +770,31 @@ SEASTAR_TEST_CASE(test_large_allocation_warning_off_by_one) {
     return make_ready_future<>();
 }
 
+SEASTAR_THREAD_TEST_CASE(test_task_queue_burst_makes_no_large_allocation) {
+#ifndef SEASTAR_DEFAULT_ALLOCATOR
+    // More than 16384 ready tasks at once, as when a timer expires many semaphore waiters.
+    constexpr size_t nr_tasks = 20000;
+    std::vector<promise<>> promises(nr_tasks);
+    std::vector<future<>> futures;
+    futures.reserve(nr_tasks);
+    for (auto& p : promises) {
+        futures.push_back(p.get_future().then([] {}));
+    }
+
+    seastar::memory::scoped_large_allocation_warning_threshold mtg(64 * 1024);
+    auto old_large_allocs_count = memory::stats().large_allocations();
+    // Each set_value() adds the continuation of the promise to the task queue.
+    for (auto& p : promises) {
+        p.set_value();
+    }
+    BOOST_REQUIRE_EQUAL(memory::stats().large_allocations(), old_large_allocs_count);
+
+    for (auto& f : futures) {
+        f.get();
+    }
+#endif
+}
+
 #if !(__GLIBC__ == 2 && __GLIBC_MINOR__ >= 43) && !(__GLIBC__ > 2)
 
 extern "C" {

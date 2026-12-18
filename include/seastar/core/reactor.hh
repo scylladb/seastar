@@ -23,6 +23,7 @@
 
 #include <seastar/core/aligned_buffer.hh>
 #include <seastar/core/cacheline.hh>
+#include <seastar/core/chunked_fifo.hh>
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/circular_buffer_fixed_capacity.hh>
 #include <seastar/core/condition-variable.hh>
@@ -297,7 +298,13 @@ private:
         explicit task_queue(task_queue_group* p, unsigned id, sstring name, sstring shortname, float shares);
         const uint8_t _id;
         uint64_t _tasks_processed = 0;
+#ifdef SEASTAR_SHUFFLE_TASK_QUEUE
+        // The task shuffle needs random access to the queue.
         circular_buffer<task*> _q;
+#else
+        // Fixed-size chunks, so that a burst of ready tasks does not make one large allocation.
+        chunked_fifo<task*, 128, 1> _q;
+#endif
         sstring _name;
         // the shortened version of scheduling_gruop's name, only the first 4
         // chars are used.
