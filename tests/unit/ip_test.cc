@@ -36,6 +36,7 @@ class echo_queue final : public qp {
 public:
     promise<packet> reply;
 
+    // Complete the test's reply future with the transmitted packet.
     future<> send(packet p) override {
         reply.set_value(std::move(p));
         return make_ready_future<>();
@@ -46,18 +47,22 @@ class echo_device final : public device {
 public:
     echo_queue queue;
 
+    // Install the test queue on the current shard.
     echo_device() {
         _queues[this_shard_id()] = &queue;
     }
 
+    // Return the synthetic device's Ethernet address.
     ethernet_address hw_address() override {
         return {0x02, 0, 0, 0, 0, 1};
     }
 
+    // Use the default hardware features for the synthetic device.
     net::hw_features hw_features() override {
         return {};
     }
 
+    // The fixture owns and installs its queue directly.
     std::unique_ptr<qp> init_local_queue(const program_options::option_group&, uint16_t) override {
         return {};
     }
