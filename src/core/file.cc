@@ -324,6 +324,67 @@ posix_file_impl::ioctl(uint64_t cmd, void* argp) noexcept {
     co_return sr.result;
 }
 
+future<uint64_t>
+posix_file_impl::do_clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept {
+    // FICLONERANGE needs the source's file descriptor, which only a posix_file_impl has.
+    // Anything else (including a layered wrapper around a posix file, which may transform
+    // the data) cannot share extents with us, so report it like a cross-filesystem clone.
+    auto* src_impl = dynamic_cast<posix_file_impl*>(get_file_impl(src));
+    if (!src_impl) {
+        co_return coroutine::exception(std::make_exception_ptr(
+                std::system_error(EXDEV, std::system_category(), "clone_range: source is not a posix file")));
+    }
+    // The clone holds the source's filesystem locks, so a sloppy-size or append-challenged source
+    // must not issue its ftruncate()s in the reactor thread meanwhile; count the clone as in flight
+    // there. This doesn't wait for the source's queue, so it can't deadlock against it. Do it before
+    // anything can suspend, so that by the time clone_range() returns a future, such truncations wait.
+    auto* src_ac = dynamic_cast<append_challenged_posix_file_impl*>(src_impl);
+    if (src_ac) {
+        src_ac->start_unqueued_op();
+    }
+    auto end_src_op = defer([src_ac] () noexcept {
+        if (src_ac) {
+            src_ac->end_unqueued_op();
+        }
+    });
+    // Check the range against the source's logical size, not the kernel's: the source may have a
+    // speculative (sloppy size) extension past its logical end of file, which the kernel would
+    // happily clone.
+    uint64_t src_size = co_await src.size();
+    if (!length) {
+        // Zero length means "to the end of the source". Resolve it here rather than letting the
+        // kernel do it, for the reason above. Passing the resolved length also lets the kernel
+        // report a short clone as an error.
+        length = src_size > src_offset ? src_size - src_offset : 0;
+        if (!length) {
+            // Nothing to clone; don't ask the kernel, which would treat zero as "to its end of file".
+            co_return 0;
+        }
+    } else if (src_offset > src_size || length > src_size - src_offset) {
+        co_return coroutine::exception(std::make_exception_ptr(
+                std::system_error(EINVAL, std::system_category(), "clone_range: source range extends past its end of file")));
+    }
+    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+            internal::thread_pool_submit_reason::file_operation, [dst_fd = _fd, src_fd = src_impl->_fd, src_offset, length, dst_offset] {
+        struct file_clone_range range = {
+            .src_fd = src_fd,
+            .src_offset = src_offset,
+            .src_length = length,
+            .dest_offset = dst_offset,
+        };
+        return wrap_syscall<int>(::ioctl(dst_fd, FICLONERANGE, &range));
+    });
+    if (sr.failed()) {
+        co_return coroutine::exception(sr.make_system_error_ptr());
+    }
+    co_return dst_offset + length;
+}
+
+future<>
+posix_file_impl::clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept {
+    return do_clone_range(src, src_offset, length, dst_offset).discard_result();
+}
+
 future<int>
 posix_file_impl::ioctl_short(uint64_t cmd, void* argp) noexcept {
     int ret = ::ioctl(_fd, cmd, argp);
@@ -847,6 +908,7 @@ append_challenged_posix_file_impl::must_run_alone(const op& candidate) const noe
     // checks if candidate is a non-write, size-changing operation.
     return (candidate.type == opcode::truncate)
             || (candidate.type == opcode::allocate)
+            || (candidate.type == opcode::clone_range)
             || (candidate.type == opcode::flush && (_fsync_is_exclusive || _sloppy_size));
 }
 
@@ -880,6 +942,17 @@ append_challenged_posix_file_impl::dispatch(op& candidate) noexcept {
         --*op_counter;
         me->process_queue();
     });
+}
+
+void
+append_challenged_posix_file_impl::start_unqueued_op() noexcept {
+    ++_current_non_size_changing_ops;
+}
+
+void
+append_challenged_posix_file_impl::end_unqueued_op() noexcept {
+    --_current_non_size_changing_ops;
+    process_queue();
 }
 
 int append_challenged_posix_file_impl::truncate_sync(uint64_t length) noexcept {
@@ -1087,6 +1160,35 @@ append_challenged_posix_file_impl::allocate(uint64_t position, uint64_t length) 
             length,
             [this, position, length] () {
                 return posix_file_impl::allocate(position, length);
+            }
+        );
+}
+
+future<>
+append_challenged_posix_file_impl::clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept {
+    return enqueue<>(
+            opcode::clone_range,
+            dst_offset,
+            length,
+            [this, src, src_offset, length, dst_offset] () mutable {
+                if (_logical_size != _committed_size) {
+                    // A speculative (sloppy size) extension would make the kernel see the
+                    // wrong end of file. We're all alone, so can truncate in reactor thread.
+                    truncate_to_logical_size();
+                }
+                return do_clone_range(src, src_offset, length, dst_offset).then_wrapped([this] (future<uint64_t> f) {
+                    if (f.failed()) {
+                        // FICLONERANGE can fail after remapping some extents, having already
+                        // extended the file; pick up the size it left so we don't hide that data.
+                        auto r = ::lseek(_fd, 0, SEEK_END);
+                        if (r != -1) {
+                            commit_size(r);
+                        }
+                        return make_exception_future<>(f.get_exception());
+                    }
+                    commit_size(f.get());
+                    return make_ready_future<>();
+                });
             }
         );
 }
@@ -1555,6 +1657,10 @@ future<file_mapping> file::mmap(size_t length, mmap_prot prot, mmap_private priv
     return _file_impl->mmap(length, prot, priv, offset);
 }
 
+future<> file::clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept {
+    return _file_impl->clone_range(src, src_offset, length, dst_offset);
+}
+
 future<> file::truncate(uint64_t length) noexcept {
   try {
     return _file_impl->truncate(length);
@@ -1706,6 +1812,10 @@ future<struct stat> file_impl::statat(std::string_view name, int flags) {
 
 future<file_mapping> file_impl::mmap(size_t length, mmap_prot prot, mmap_private priv, size_t offset) noexcept {
     return make_exception_future<file_mapping>(std::runtime_error("this file type does not support mmap"));
+}
+
+future<> file_impl::clone_range(file& src, uint64_t src_offset, uint64_t length, uint64_t dst_offset) noexcept {
+    return make_exception_future<>(std::system_error(EOPNOTSUPP, std::system_category(), "this file type does not support clone_range"));
 }
 
 future<file> open_file_dma(std::string_view name, open_flags flags) noexcept {
