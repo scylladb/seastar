@@ -32,16 +32,20 @@ namespace {
 // Minimal stand-in for ipv4_l4<tcp>, enough to feed segments into tcp<>.
 struct mock_ipv4 {
     net::hw_features _hw;
+    // Expose checksum-offload settings to the TCP receive path.
     const net::hw_features& hw_features() const { return _hw; }
+    // Return the local IPv4 address used by the fixture.
     ipv4_address host_address() const { return ipv4_address(0x0a000001); }
 };
 
 struct mock_inet {
     mock_ipv4 _inet;
     ipv4_traits::packet_provider_type _provider;
+    // Capture TCP's output provider so the test can observe the SYN-ACK.
     void register_packet_provider(ipv4_traits::packet_provider_type p) {
         _provider = std::move(p);
     }
+    // Resolve the peer to a placeholder Ethernet address.
     future<ethernet_address> get_l2_dst_address(ipv4_address) {
         return make_ready_future<ethernet_address>();
     }
