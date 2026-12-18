@@ -160,6 +160,12 @@ public:
 
     /**
      * Search and return a handler by the operation type and url
+     *
+     * An exact match is looked for by the url as is, then by the url
+     * without a single trailing slash. Match rules see the url as is,
+     * so a parameter that matches until the end of the path keeps
+     * trailing slashes.
+     *
      * @param type the http operation type
      * @param url the request url
      * @param params a parameter object that will be filled during the match
@@ -170,8 +176,8 @@ public:
 
 private:
     /**
-     * Normalize the url to remove the last / if exists
-     * and get the parameter part
+     * Normalize the url to remove the last / if exists.
+     * Used for exact match lookup only
      * @param url the full url path
      * @return the url from the request without the last /
      */
