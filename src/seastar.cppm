@@ -909,6 +909,7 @@ using seastar::util::basic_memory_data_sink;
 using seastar::util::basic_memory_data_source;
 using seastar::util::memory_data_sink;
 using seastar::util::memory_data_source;
+using seastar::util::read_entire_file;
 using seastar::util::read_entire_file_contiguous;
 using seastar::util::read_entire_stream;
 using seastar::util::read_entire_stream_contiguous;
