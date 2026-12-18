@@ -197,11 +197,11 @@ BOOST_AUTO_TEST_CASE(test_limit_is_violated_by_new_class) {
     std::cout << __FUNCTION__ << " done!\n";
 }
 
-// Fail each allocation made while creating an item on a new slab page in
-// turn. Whatever fails, the slab must stay consistent and release every
-// page and descriptor when destroyed. Use a reclaimer-enabled slab (limit 0),
-// whose page descriptor vector grows on demand, and an object size that fits
-// many objects per page, so a new page is also put on the free-page list.
+// Fail each C++ allocation made while creating an item on a new slab page
+// in turn. The slab must stay consistent and release its descriptors when
+// destroyed. Page allocations through aligned_alloc() are not counted here.
+// Use an unlimited slab (limit 0), whose descriptor vector grows on demand.
+// Fit many objects per page so a new page also enters the free-page list.
 #ifdef SEASTAR_DEFAULT_ALLOCATOR
 BOOST_AUTO_TEST_CASE(test_new_page_allocation_failure) {
     constexpr size_t size = 1024;
