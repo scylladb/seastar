@@ -275,7 +275,7 @@ class AutodetectError(Exception):
 # the NIC IRQs, so the core's sibling thread can run a shard. The list is by family, not by the gve driver, because
 # the softirq cost per packet differs by family (z4d about half of c4 and z3), so each family needs its own
 # measurement before it is added.
-ONE_THREAD_PER_IRQ_CORE_GCE_FAMILIES = ('z4d',)
+ONE_THREAD_PER_IRQ_CORE_GCE_FAMILIES = ('z4d', 'z4m')
 
 
 @functools.cache
