@@ -155,6 +155,15 @@ void disk_config_params::parse_config(const smp_options& smp_opts, const reactor
         }
     }
 
+    // Every program has the queue below, for the disks that the I/O
+    // properties don't list, so only when they list no disk at all is it
+    // certain that the program's disks have no I/O properties.
+    if (_disks.empty()) {
+        seastar_logger.info("No I/O properties were given, with --io-properties-file or --io-properties: "
+                "the I/O scheduler won't limit the requests sent to the disks. "
+                "To schedule their I/O, measure them with iotune, and pass the result with --io-properties-file");
+    }
+
     // Placeholder for unconfigured disks.
     disk_params d = {};
     d.devices.push_back(0);
