@@ -573,6 +573,7 @@ add_library (seastar
   include/seastar/core/do_with.hh
   include/seastar/core/dpdk_rte.hh
   include/seastar/core/enum.hh
+  include/seastar/core/estimated_histogram.hh
   include/seastar/core/exception_hacks.hh
   include/seastar/core/execution_stage.hh
   include/seastar/core/expiring_fifo.hh

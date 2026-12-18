@@ -63,6 +63,7 @@ module;
 #include <seastar/core/disk_params.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/core/enum.hh>
+#include <seastar/core/estimated_histogram.hh>
 #include <seastar/core/exception_hacks.hh>
 #include <seastar/core/execution_stage.hh>
 #include <seastar/core/expiring_fifo.hh>
@@ -723,11 +724,13 @@ using seastar::memory::with_allocation_failures;
 
 export namespace seastar::metrics {
 
+using seastar::metrics::approximate_exponential_histogram;
 using seastar::metrics::collector;
 using seastar::metrics::collector_projection;
 using seastar::metrics::collector_ptr;
 using seastar::metrics::description;
 using seastar::metrics::double_registration;
+using seastar::metrics::estimated_histogram_with_max;
 using seastar::metrics::get_relabel_configs;
 using seastar::metrics::histogram;
 using seastar::metrics::histogram_bucket;
@@ -755,6 +758,7 @@ using seastar::metrics::set_metric_family_configs;
 using seastar::metrics::set_relabel_configs;
 using seastar::metrics::shard_label;
 using seastar::metrics::skip_when_empty;
+using seastar::metrics::time_estimated_histogram;
 
 }
 

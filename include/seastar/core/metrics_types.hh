@@ -65,7 +65,12 @@ struct native_histogram_info {
 struct histogram {
     uint64_t sample_count = 0;
     double sample_sum = 0;
-    std::vector<histogram_bucket> buckets; // Ordered in increasing order of upper_bound, +Inf bucket is optional.
+    // Ordered in increasing order of upper_bound, +Inf bucket is optional.
+    // Consecutive buckets may share an upper_bound. As the counts are cumulative,
+    // the last of them stands for them all, and it is the one that gets reported
+    // where the bounds are printed. A native histogram has no bounds: it takes
+    // the id of a bucket from its position, so there each bucket counts.
+    std::vector<histogram_bucket> buckets;
 
     /*!
      * \brief Addition assigning a historgram
