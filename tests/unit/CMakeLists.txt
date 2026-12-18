@@ -483,6 +483,10 @@ seastar_add_test (packet
   KIND BOOST
   SOURCES packet_test.cc)
 
+seastar_add_test (virtio_tx
+  KIND BOOST
+  SOURCES virtio_tx_test.cc)
+
 seastar_add_test (program_options
   KIND BOOST
   SOURCES program_options_test.cc)
