@@ -437,6 +437,11 @@ struct metric_definition_impl {
     metric_definition_impl& operator ()(bool enabled);
     metric_definition_impl& operator ()(const label_instance& label);
     metric_definition_impl& operator ()(skip_when_empty skip) noexcept;
+    // Sum the metric with the others of its family which are aggregated by the same
+    // labels, and report them without these labels. Metrics of the same family may be
+    // aggregated by different labels, or not at all, but they must still not report
+    // the same labels: e.g. a metric registered without the labels of another which is
+    // aggregated by them would be reported twice with the same labels.
     metric_definition_impl& aggregate(const std::vector<label>& labels) noexcept;
     metric_definition_impl& set_skip_when_empty(bool skip=true) noexcept;
     metric_definition_impl& set_type(const sstring& type_name);
