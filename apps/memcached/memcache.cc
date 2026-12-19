@@ -154,6 +154,7 @@ private:
     uint8_t _ascii_prefix_size;
     char _data[]; // layout: data=key, (data+key_size)=ascii_prefix, (data+key_size+ascii_prefix_size)=value.
     friend class cache;
+    friend struct reference_capacity_test;
 public:
     item(uint32_t slab_page_index, item_key&& key, sstring&& ascii_prefix,
          sstring&& value, expiration expiry, version_type version = 1)
@@ -259,6 +260,10 @@ public:
     }
 
     friend inline void intrusive_ptr_add_ref(item* it) {
+        // Reject exhaustion before changing the count or the slab's LRU state.
+        if (it->_ref_count == std::numeric_limits<decltype(_ref_count)>::max()) {
+            throw std::bad_alloc();
+        }
         SEASTAR_ASSERT(it->_ref_count >= 0);
         ++it->_ref_count;
         if (it->_ref_count == 2) {
@@ -867,6 +872,7 @@ public:
 };
 
 class ascii_protocol {
+    friend struct reference_capacity_test;
 private:
     using this_type = ascii_protocol;
     sharded_cache& _cache;
@@ -921,8 +927,28 @@ private:
         bufs.emplace_back(const_cast<char*>(msg_crlf), strlen(msg_crlf), std::move(d));
     }
 
+    // Each two-byte owner CRLF can split into at most two buffers. Let A be
+    // the response size plus two maximum TCP boundary packets of other/static
+    // bytes: hw_features::max_packet_len and non-TSO sizes are uint16_t.
+    // For S <= A nonempty TCP segments, budget A buffer owners, 3*S
+    // construction/ACK/transmit owners, 5*S timer retries and 3*A recovery
+    // owners (partial ACKs advance; duplicate-ACK recovery is gated by recover).
+    // TCP/UDP headers wrap the owner before lower-layer packet sharing.
+    // 12*A + 8 bounds direct references, including local/transient handles.
+    static constexpr size_t response_byte_budget =
+            (std::numeric_limits<decltype(deleter::impl::refs)>::max() - 8) / 12
+            - 2*std::numeric_limits<uint16_t>::max();
+
+    static void consume_response_bytes(size_t& available, size_t size) {
+        if (size > available) {
+            throw std::bad_alloc();
+        }
+        available -= size;
+    }
+
     template <bool WithVersion>
-    static future<> write_items(output_stream<char>& out, std::vector<item_ptr> items) {
+    static future<> write_items(output_stream<char>& out, std::vector<item_ptr> items,
+            size_t byte_budget = response_byte_budget) {
         // One deleter owns the items and their version strings. Each item's
         // final buffer holds a share; other buffers borrow from the response
         // or static storage. The output path chains distinct deleters into a
@@ -937,6 +963,22 @@ private:
             r->versions.reserve(r->items.size());
             for (auto& item : r->items) {
                 r->versions.push_back(item ? to_sstring(item->version()) : sstring());
+            }
+        }
+        // Validate the complete response before sharing its deleter or writing
+        // anything. Subtraction also prevents overflow in output_stream's sum.
+        consume_response_bytes(byte_budget, strlen(msg_end));
+        for (size_t i = 0; i < r->items.size(); ++i) {
+            auto& item = r->items[i];
+            if (!item) {
+                continue;
+            }
+            consume_response_bytes(byte_budget, strlen(msg_value) + 2*strlen(msg_crlf));
+            consume_response_bytes(byte_budget, item->key_size());
+            consume_response_bytes(byte_budget, item->ascii_prefix_size());
+            consume_response_bytes(byte_budget, item->value_size());
+            if constexpr (WithVersion) {
+                consume_response_bytes(byte_budget, 1 + r->versions[i].size());
             }
         }
         auto d = make_deleter([r] {});
@@ -967,6 +1009,9 @@ private:
                 });
             }).then([this, &out] () {
                 return write_items<WithVersion>(out, std::exchange(_items, {}));
+            }).finally([this] {
+                // A failed lookup may leave earlier hits in the collection.
+                _items.clear();
             });
         }
     }
