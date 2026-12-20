@@ -749,6 +749,61 @@ SEASTAR_TEST_CASE(test_stream_negotiation_error) {
     });
 }
 
+// A peer picks the shard of the stream's parent connection. The server must reject
+// a shard that does not exist instead of dispatching to it.
+SEASTAR_TEST_CASE(test_stream_parent_shard_out_of_range) {
+    static seastar::logger rpc_log("rpc_test_stream_parent");
+    rpc::server_options so;
+    so.streaming_domain = rpc::streaming_domain_type(1);
+    rpc_test_config cfg;
+    cfg.server_options = so;
+    return rpc_test_env<>::do_with_thread(cfg, [] (rpc_test_env<>& env) {
+        std::ostringstream captured;
+        seastar::logger::set_ostream(captured);
+        auto set_logger = [&env] (seastar::logger* l) {
+            env.invoke_on_all([l] (rpc_test_env<>::rpc_test_service& svc) {
+                svc.proto().set_logger(l);
+                return make_ready_future<>();
+            }).get();
+        };
+        auto restore = defer([&] () noexcept {
+            set_logger(nullptr);
+            seastar::logger::set_ostream(std::cerr);
+        });
+        set_logger(&rpc_log);
+
+        auto s = env.make_socket().connect(ipv4_addr()).get();
+        auto out = s.output();
+
+        // negotiation frame: magic, length, then one STREAM_PARENT record whose
+        // connection id has shard 0xffff in its low 16 bits
+        constexpr uint32_t record_len = 4 + 4 + 8;
+        temporary_buffer<char> frame(sizeof(rpc::negotiation_frame) + record_len);
+        auto p = frame.get_write();
+        p = std::copy_n(rpc::rpc_magic, 8, p);
+        write_le<uint32_t>(p, record_len);
+        p += 4;
+        write_le<uint32_t>(p, uint32_t(rpc::protocol_features::STREAM_PARENT));
+        p += 4;
+        write_le<uint32_t>(p, 8);
+        p += 4;
+        write_le<uint64_t>(p, 0xffff);
+        out.write(std::move(frame)).get();
+        out.flush().get();
+
+        // The server drops the connection without a reply, so look for its log line.
+        bool rejected = false;
+        for (int i = 0; i < 500 && !rejected; i++) {
+            rejected = captured.str().find("stream parent shard is out of range") != std::string::npos;
+            if (!rejected) {
+                sleep(std::chrono::milliseconds(10)).get();
+            }
+        }
+        out.close().get();
+        BOOST_REQUIRE(rejected);
+    });
+}
+
 static future<> test_rpc_connection_send_glitch(bool on_client) {
     struct context {
         int limit;

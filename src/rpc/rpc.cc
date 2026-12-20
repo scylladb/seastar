@@ -1195,6 +1195,11 @@ server::connection::negotiate(feature_map requested) {
                 f = f.then([] {
                     return make_exception_future<>(std::runtime_error("streaming is not configured for the server"));
                 });
+            } else if (deserialize_connection_id(e.second).shard() >= smp::count) {
+                // the shard comes from the peer; smp::submit_to() does not range-check it
+                f = f.then([] {
+                    return make_exception_future<>(std::runtime_error("stream parent shard is out of range"));
+                });
             } else {
                 _parent_id = deserialize_connection_id(e.second);
                 _is_stream = true;
