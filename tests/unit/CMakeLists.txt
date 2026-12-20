@@ -496,6 +496,9 @@ seastar_add_test (queue
 seastar_add_test (request_parser
   SOURCES request_parser_test.cc)
 
+seastar_add_test (lz4_fragmented_compressor
+  SOURCES lz4_fragmented_compressor_test.cc)
+
 seastar_add_test (rpc
   SOURCES
     loopback_socket.hh
