@@ -107,6 +107,18 @@ seastar_add_test (perf_tests
 seastar_add_test (metrics
   SOURCES metrics_perf.cc)
 
+# Seastar's own perf tests include the testing headers, since modules are
+# optional. This one checks the seastar.perf_testing module that consumers
+# who build with modules use instead.
+if (Seastar_MODULE)
+  seastar_add_test (perf_testing_module
+    SOURCES perf_testing_module_perf.cc)
+  # Match the GNU extensions the module is built with (see hello_cxx_module).
+  set_target_properties (test_perf_perf_testing_module
+    PROPERTIES
+      CXX_EXTENSIONS ON)
+endif ()
+
 if (Seastar_LTTNG)
   add_executable (test_perf_lttng_overhead lttng_overhead_perf.cc)
   target_include_directories (test_perf_lttng_overhead
