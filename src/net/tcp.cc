@@ -61,7 +61,8 @@ void tcp_option::parse(uint8_t* beg1, uint8_t* end1) {
                 return;
             }
             _win_scale_received = true;
-            _remote_win_scale = win_scale::read(beg).shift;
+            // RFC 7323: a larger shift count is treated as 14; it is used to shift the window
+            _remote_win_scale = std::min<uint8_t>(win_scale::read(beg).shift, 14);
             // We can turn on win_scale option, 7 is Linux's default win scale size
             _local_win_scale = 7;
             beg += option_len::win_scale;

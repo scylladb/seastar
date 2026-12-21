@@ -65,3 +65,9 @@ SEASTAR_THREAD_TEST_CASE(test_tcp_options_length_below_two) {
     BOOST_REQUIRE(!parse_options({8, 0,  2, 4, 0x05, 0xb4}, 6)._mss_received);
     BOOST_REQUIRE(!parse_options({8, 1,  2, 4, 0x05, 0xb4}, 6)._mss_received);
 }
+
+SEASTAR_THREAD_TEST_CASE(test_tcp_options_window_scale_is_capped) {
+    BOOST_REQUIRE_EQUAL(parse_options({3, 3, 14}, 3)._remote_win_scale, 14);
+    BOOST_REQUIRE_EQUAL(parse_options({3, 3, 15}, 3)._remote_win_scale, 14);
+    BOOST_REQUIRE_EQUAL(parse_options({3, 3, 255}, 3)._remote_win_scale, 14);
+}
