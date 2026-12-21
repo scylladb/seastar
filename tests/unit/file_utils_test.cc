@@ -22,6 +22,8 @@
 
 #include <stdlib.h>
 #include <algorithm>
+#include <cstring>
+#include <filesystem>
 #include <random>
 
 #include <seastar/testing/random.hh>
@@ -307,5 +309,48 @@ SEASTAR_TEST_CASE(test_read_entire_file_contiguous) {
             sstring res = util::read_entire_file_contiguous(tf.get_path()).get();
             BOOST_REQUIRE_EQUAL(res, std::string_view(wbuf.begin(), wbuf.size()));
         });
+    });
+}
+
+SEASTAR_TEST_CASE(test_check_direct_io_support_preserves_existing_file) {
+    return tmp_dir::do_with_thread([] (tmp_dir& dir) {
+        const auto probe_path = (dir.get_path() / ".o_direct_test").native();
+        const std::string_view expected = "keep-me";
+        auto f = open_file_dma(probe_path, open_flags::wo | open_flags::create | open_flags::truncate).get();
+        auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), f.disk_write_dma_alignment());
+        std::memset(buf.get_write(), 0, buf.size());
+        std::memcpy(buf.get_write(), expected.data(), expected.size());
+        BOOST_REQUIRE_EQUAL(f.dma_write(0, buf.begin(), buf.size()).get(), buf.size());
+        f.flush().get();
+        f.close().get();
+
+        check_direct_io_support(dir.get_path().native()).get();
+
+        BOOST_REQUIRE(file_exists(probe_path).get());
+        auto content = util::read_entire_file_contiguous(probe_path).get();
+        BOOST_REQUIRE_EQUAL(std::string_view(content.data(), expected.size()), expected);
+    });
+}
+
+SEASTAR_TEST_CASE(test_check_direct_io_support_does_not_follow_symlink) {
+    return tmp_dir::do_with_thread([] (tmp_dir& dir) {
+        const auto target_path = (dir.get_path() / "target").native();
+        const auto link_path = (dir.get_path() / ".o_direct_test").native();
+        const std::string_view expected = "target-data";
+        auto f = open_file_dma(target_path, open_flags::wo | open_flags::create | open_flags::truncate).get();
+        auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), f.disk_write_dma_alignment());
+        std::memset(buf.get_write(), 0, buf.size());
+        std::memcpy(buf.get_write(), expected.data(), expected.size());
+        BOOST_REQUIRE_EQUAL(f.dma_write(0, buf.begin(), buf.size()).get(), buf.size());
+        f.flush().get();
+        f.close().get();
+
+        std::filesystem::create_symlink(target_path, link_path);
+
+        check_direct_io_support(dir.get_path().native()).get();
+
+        BOOST_REQUIRE(std::filesystem::is_symlink(link_path));
+        auto content = util::read_entire_file_contiguous(target_path).get();
+        BOOST_REQUIRE_EQUAL(std::string_view(content.data(), expected.size()), expected);
     });
 }

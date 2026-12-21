@@ -4942,8 +4942,9 @@ future<> check_direct_io_support(std::string_view path) noexcept {
             }
 
             if (type == directory_entry_type::directory) {
-                auto fpath = path + "/.o_direct_test";
-                return w{fpath, open_flags::wo | open_flags::create | open_flags::truncate, [fpath] { return remove_file(fpath); }};
+                static thread_local std::mt19937_64 gen{std::random_device{}()};
+                auto fpath = format("{}/.o_direct_test.{:016x}", path, gen());
+                return w{fpath, open_flags::wo | open_flags::create | open_flags::exclusive, [fpath] { return remove_file(fpath); }};
             } else if ((type == directory_entry_type::regular) || (type == directory_entry_type::link)) {
                 return w{path, open_flags::ro, [] { return make_ready_future<>(); }};
             } else {
