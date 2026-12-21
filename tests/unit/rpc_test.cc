@@ -760,6 +760,8 @@ SEASTAR_TEST_CASE(test_stream_parent_shard_out_of_range) {
     return rpc_test_env<>::do_with_thread(cfg, [] (rpc_test_env<>& env) {
         std::ostringstream captured;
         seastar::logger::set_ostream(captured);
+        // the runner may have stream logging off; the previous setting cannot be read back
+        seastar::logger::set_ostream_enabled(true);
         auto set_logger = [&env] (seastar::logger* l) {
             env.invoke_on_all([l] (rpc_test_env<>::rpc_test_service& svc) {
                 svc.proto().set_logger(l);
