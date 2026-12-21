@@ -1386,6 +1386,7 @@ if (Seastar_INSTALL OR Seastar_TESTING)
 
   add_library(seastar_perf_testing
     src/testing/random.cc
+    include/seastar/testing/linux_perf_event.hh
     include/seastar/testing/perf_tests.hh
     include/seastar/testing/perf_tests_macros.hh
     tests/perf/perf_tests.cc
@@ -1398,6 +1399,20 @@ if (Seastar_INSTALL OR Seastar_TESTING)
   target_link_libraries (seastar_perf_testing
     PUBLIC
     seastar)
+
+  if (Seastar_MODULE)
+    target_sources (seastar_perf_testing
+      PUBLIC
+        FILE_SET CXX_MODULES
+        TYPE CXX_MODULES
+        FILES
+          src/testing/seastar_perf_testing.cppm)
+    # See the same option on the seastar target.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      target_compile_options (seastar_perf_testing
+        PRIVATE -Wno-error=unused-command-line-argument)
+    endif ()
+  endif ()
 
 endif ()
 
