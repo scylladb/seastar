@@ -27,8 +27,7 @@
 #include <boost/test/unit_test.hpp> // IWYU pragma: export
 #include <seastar/core/future.hh>
 #include <seastar/testing/entry_point.hh> // IWYU pragma: keep
-
-#define SEASTAR_TEST_INVOKE(func, ...) func(__VA_ARGS__)
+#include <seastar/testing/seastar_test_macros.hh> // IWYU pragma: export
 
 namespace seastar {
 
@@ -62,9 +61,5 @@ std::function<bool(const std::exception&)> message_contains(std::string_view exp
 }
 
 #ifdef SEASTAR_TESTING_MAIN
-
-int main(int argc, char** argv) {
-    return seastar::testing::entry_point(argc, argv);
-}
-
-#endif // SEASTAR_TESTING_MAIN
+#include <seastar/testing/main.hh> // IWYU pragma: keep
+#endif
