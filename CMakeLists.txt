@@ -1341,6 +1341,7 @@ if (Seastar_INSTALL OR Seastar_TESTING)
     include/seastar/testing/exchanger.hh
     include/seastar/testing/macros.hh
     include/seastar/testing/main.hh
+    include/seastar/testing/on_internal_error.hh
     include/seastar/testing/random.hh
     include/seastar/testing/seastar_test.hh
     include/seastar/testing/seastar_test_macros.hh
@@ -1368,6 +1369,20 @@ if (Seastar_INSTALL OR Seastar_TESTING)
       Boost::unit_test_framework
       Boost::dynamic_linking
       seastar)
+
+  if (Seastar_MODULE)
+    target_sources (seastar_testing
+      PUBLIC
+        FILE_SET CXX_MODULES
+        TYPE CXX_MODULES
+        FILES
+          src/testing/seastar_testing.cppm)
+    # See the same option on the seastar target.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      target_compile_options (seastar_testing
+        PRIVATE -Wno-error=unused-command-line-argument)
+    endif ()
+  endif ()
 
   add_library(seastar_perf_testing
     src/testing/random.cc

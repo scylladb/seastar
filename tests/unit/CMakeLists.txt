@@ -1001,3 +1001,17 @@ seastar_add_test (gate
 seastar_add_test (test_fixture
   SOURCES
     test_fixture_test.cc)
+
+# Seastar's own tests include the testing headers, since modules are
+# optional. This one checks the seastar.testing module that consumers
+# who build with modules use instead.
+if (Seastar_MODULE)
+  seastar_add_test (testing_module
+    SOURCES
+      testing_module_test.cc)
+  # Match the GNU extensions the seastar.testing module is built with
+  # (see hello_cxx_module).
+  set_target_properties (test_unit_testing_module
+    PROPERTIES
+      CXX_EXTENSIONS ON)
+endif ()
