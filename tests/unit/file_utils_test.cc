@@ -345,7 +345,7 @@ SEASTAR_TEST_CASE(test_check_direct_io_support_does_not_follow_symlink) {
         f.flush().get();
         f.close().get();
 
-        std::filesystem::create_symlink(target_path, link_path);
+        std::filesystem::create_symlink("target", link_path);
 
         check_direct_io_support(dir.get_path().native()).get();
 

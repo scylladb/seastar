@@ -4964,10 +4964,17 @@ future<> check_direct_io_support(std::string_view path) noexcept {
                         return fd.close();
                     });
                 } catch (std::system_error& e) {
+                    auto ex = std::current_exception();
                     if (e.code() == std::error_code(EINVAL, std::system_category())) {
-                        report_exception(format("Could not open file at {}. Does your filesystem support O_DIRECT?", path), std::current_exception());
+                        report_exception(format("Could not open file at {}. Does your filesystem support O_DIRECT?", path), ex);
                     }
-                    throw;
+                    if (e.code() == std::error_code(EEXIST, std::system_category())) {
+                        throw;
+                    }
+                    // open can create the probe and then fail to set O_DIRECT
+                    return cleanup().handle_exception([] (std::exception_ptr) {}).then([ex] {
+                        return make_exception_future<>(ex);
+                    });
                 }
             });
         });
