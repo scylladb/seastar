@@ -24,6 +24,13 @@
 
 // Macros of <seastar/testing/perf_tests.hh>.
 
+// PERF_TEST_CN expands to size_t, and PERF_TEST_C and PERF_TEST_CN define
+// coroutines, which needs std::coroutine_traits declared. Include them here,
+// so that a perf test that imports the seastar and seastar.perf_testing
+// modules needs nothing else. Both are small.
+#include <coroutine>
+#include <cstddef>
+
 // PERF_TEST and PERF_TEST_F support both synchronous and asynchronous functions.
 // The former should return `void`, the latter `future<>`.
 // PERF_TEST_C executes a coroutine function, if enabled.
