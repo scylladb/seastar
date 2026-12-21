@@ -177,7 +177,7 @@ inline boost::unit_test::decorator::fixture_t async_func_fixture(F1 setup, F2 te
             using type = name ## _fxt;                              \
             type t;                                                 \
             td::conditional_invoke_setup(t).get();                  \
-            auto def = defer([&t]() noexcept {                      \
+            auto def = seastar::defer([&t]() noexcept {             \
                 try {                                               \
                     td::conditional_invoke_teardown(t).get();       \
                 } catch (...) {                                     \
