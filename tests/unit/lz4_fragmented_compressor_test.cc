@@ -22,6 +22,7 @@
 #include <lz4.h>
 
 #include <seastar/core/byteorder.hh>
+#include <seastar/core/memory.hh>
 #include <seastar/rpc/lz4_fragmented_compressor.hh>
 #include <seastar/rpc/rpc_types.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -85,6 +86,29 @@ SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_last_chunk_of_chunk_size) {
 SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_last_chunk_too_large) {
     require_rejected(last_chunk_frame(chunk_size + 1));
     require_rejected(last_chunk_frame(100000));
+}
+
+// The size in the header must be the decompressed size, or part of the output is never written.
+SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_decompressed_size_mismatch) {
+    // last chunk that decompresses to less than its header says
+    auto last = last_chunk_frame(10);
+    write_le<uint32_t>(last.data(), last_chunk_flag | 100);
+    require_rejected(last);
+
+    // intermediate chunk of 10 bytes, where a full chunk is expected
+    auto frame = last_chunk_frame(10);
+    write_le<uint32_t>(frame.data(), uint32_t(frame.size() - 4));
+    auto tail = last_chunk_frame(10);
+    frame.insert(frame.end(), tail.begin(), tail.end());
+    require_rejected(frame);
+}
+
+// The receive buffer is kept between frames, so a claimed length must not size it.
+// Keep this before any other test that claims a long chunk.
+SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_claimed_length_is_not_allocated) {
+    auto before = memory::stats().allocated_memory();
+    require_rejected(truncated_frame(64 * 1024 * 1024, 8));
+    BOOST_REQUIRE_LT(memory::stats().allocated_memory(), before + 16 * 1024 * 1024);
 }
 
 // A chunk that is longer than the rest of the frame, or a header that is not there.
