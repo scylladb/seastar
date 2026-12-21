@@ -106,9 +106,11 @@ SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_decompressed_size_mismatch) {
 // The receive buffer is kept between frames, so a claimed length must not size it.
 // Keep this before any other test that claims a long chunk.
 SEASTAR_THREAD_TEST_CASE(test_lz4_fragmented_claimed_length_is_not_allocated) {
-    auto before = memory::stats().allocated_memory();
+    [[maybe_unused]] auto before = memory::stats().allocated_memory();
     require_rejected(truncated_frame(64 * 1024 * 1024, 8));
+#ifndef SEASTAR_DEFAULT_ALLOCATOR // memory::stats() is a fixed stub with the default allocator
     BOOST_REQUIRE_LT(memory::stats().allocated_memory(), before + 16 * 1024 * 1024);
+#endif
 }
 
 // A chunk that is longer than the rest of the frame, or a header that is not there.
