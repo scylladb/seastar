@@ -79,8 +79,8 @@ cooking_ingredient (gmp
 
 cooking_ingredient (colm
   EXTERNAL_PROJECT_ARGS
-    URL http://www.colm.net/files/colm/colm-0.13.0.6.tar.gz
-    URL_MD5 16aaf566cbcfe9a06154e094638ac709
+    URL https://www.colm.net/files/colm/colm-0.13.0.6.tar.gz
+    URL_HASH SHA256=4644956dd82bedf3795bb1a6fdf9ee8bdd33bd1e7769ef81ffdaa3da70c5a349
     # This is upsetting.
     BUILD_IN_SOURCE YES
     CONFIGURE_COMMAND ./configure --prefix=<INSTALL_DIR>
@@ -224,8 +224,8 @@ cooking_ingredient (hwloc
 cooking_ingredient (ragel
   REQUIRES colm
   EXTERNAL_PROJECT_ARGS
-    URL http://www.colm.net/files/ragel/ragel-6.10.tar.gz
-    URL_MD5 748cae8b50cffe9efcaa5acebc6abf0d
+    URL https://www.colm.net/files/ragel/ragel-6.10.tar.gz
+    URL_HASH SHA256=5f156edb65d20b856d638dd9ee2dfb43285914d9aa2b6ec779dac0270cd56c3f
     PATCH_COMMAND
       sed -i "s/ CHAR_M/ SCHAR_M/g" ragel/common.cpp
     # This is upsetting.
@@ -263,7 +263,7 @@ cooking_ingredient (yaml-cpp
 cooking_ingredient (c-ares
   EXTERNAL_PROJECT_ARGS
     URL https://github.com/c-ares/c-ares/releases/download/v1.32.3/c-ares-1.32.3.tar.gz
-    URL_MD5 d5ed5967bc3a74191c051ce81ffe02fc
+    URL_HASH SHA256=5f02cc809aac3f6cc5edc1fac6c4423fd5616d7406ce47b904c24adf0ff2cd0f
     # Build only a static library, so that programs linked with the cooked
     # c-ares don't need to find it at run time, where they would otherwise
     # load the system's version, the one that made us cook it. Compile it as
