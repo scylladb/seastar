@@ -305,7 +305,9 @@ input_stream<char> connection::in(reply& rep) {
 
 void connection::shutdown() noexcept {
     _persistent = false;
+    // A request can wait for the reply, or for the peer to read the rest of the request.
     _fd.shutdown_input();
+    _fd.shutdown_output();
 }
 
 future<> connection::close() noexcept {

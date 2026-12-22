@@ -46,6 +46,7 @@
 #include <seastar/util/string_utils.hh>
 #include <seastar/http/internal/content_source.hh>
 #include <seastar/core/abort_on_expiry.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/with_timeout.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
@@ -1084,6 +1085,9 @@ static void read_simple_http_request(input_stream<char>& in) {
     sstring req;
     while (true) {
         auto r = in.read().get();
+        if (r.empty()) {
+            break; // the client closed the connection, for example after an abort
+        }
         req += sstring(r.get(), r.size());
         if (req.ends_with("\r\n\r\n")) {
             break;
@@ -1641,6 +1645,45 @@ SEASTAR_TEST_CASE(test_client_abort_recv_response) {
 
         when_all(std::move(client), std::move(server)).discard_result().get();
     });
+}
+
+// The server accepts the connection and never reads. So the write of the request body blocks, and
+// only the abort can end it. This needs a real socket: the loopback socket has no send buffer.
+SEASTAR_THREAD_TEST_CASE(test_client_abort_blocked_body_write) {
+    auto ss = seastar::listen(socket_address(ipv4_addr("127.0.0.1", 0)), listen_options{.reuse_address = true});
+    auto accepted = ss.accept();
+    auto cln = http::client(ss.local_address());
+    abort_source as;
+    auto req = http::request::make("PUT", "test", "/test");
+    size_t written = 0;
+    req.write_body("bin", [&written] (output_stream<char>&& out_) -> future<> {
+        auto out = std::move(out_);
+        std::exception_ptr ex;
+        try {
+            const sstring chunk(64 * 1024, 'x');
+            while (true) {
+                co_await out.write(chunk);
+                written += chunk.size();
+            }
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        co_await out.close().handle_exception([] (auto) {});
+        std::rethrow_exception(std::move(ex));
+    });
+    auto f = cln.make_request(std::move(req), [] (const auto& rep, auto&& in) {
+        return make_exception_future<>(std::runtime_error("Shouldn't happen"));
+    }, http::reply::status_type::ok, &as);
+    auto server_connection = accepted.get();
+
+    // The write is blocked when it makes no progress.
+    for (size_t before = 0; written == 0 || written != before; ) {
+        before = written;
+        seastar::sleep(std::chrono::milliseconds(100)).get();
+    }
+    as.request_abort();
+    BOOST_REQUIRE_THROW(with_timeout(lowres_clock::now() + std::chrono::seconds(5), std::move(f)).get(), abort_requested_exception);
+    cln.close().get();
 }
 
 SEASTAR_TEST_CASE(test_client_retry_request) {
