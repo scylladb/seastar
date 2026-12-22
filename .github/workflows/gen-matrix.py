@@ -21,8 +21,8 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "covertable",
-#   "ruamel.yaml",
+#   "covertable==3.2.0",
+#   "ruamel.yaml==0.19.1",
 # ]
 # ///
 """
