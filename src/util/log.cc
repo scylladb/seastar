@@ -357,6 +357,8 @@ class syslog_socket {
     // a missing or unresponsive system logger doesn't cost us a socket() and
     // a connect() per log message.
     static constexpr auto reconnect_interval = std::chrono::seconds(1);
+    // Minimum interval between warnings about a full system logger queue.
+    static constexpr auto stall_warning_interval = std::chrono::seconds(10);
     using clock = std::chrono::steady_clock;
 
     // Result of a single attempt to hand a datagram to the system logger.
@@ -390,6 +392,14 @@ class syslog_socket {
     time_t _timestamp_second = std::numeric_limits<time_t>::min();
     std::array<char, 24> _timestamp_buf; // big enough to hold 'Jan  1 00:00:00 '
     size_t _timestamp_len = 0;
+    // Messages dropped since the last report, because the system logger could
+    // not be reached.
+    uint64_t _lost = 0;
+    // Number of times we had to wait for the system logger to make room in its
+    // queue since the last report, and for how long in total.
+    uint64_t _stalls = 0;
+    clock::duration _stall_time = {};
+    clock::time_point _next_stall_warning = clock::time_point::min();
 public:
     syslog_socket() = default;
     syslog_socket(const syslog_socket&) = delete;
@@ -415,6 +425,12 @@ private:
     internal::log_buf::inserter_iterator print_header(internal::log_buf::inserter_iterator it, int priority);
     // Makes a single attempt to send a message over an established socket.
     send_result send_one(int priority, std::string_view msg) noexcept;
+    // Sends a warning about the logging system itself.
+    send_result send_warning(std::string_view text) noexcept;
+    // Reports lost messages, if there are any.
+    send_result report_lost() noexcept;
+    // Reports stalls, if there are any and they weren't reported recently.
+    void report_stalls() noexcept;
     // Drops a dead socket and immediately tries to establish a new one.
     void reconnect() noexcept {
         disconnect();
@@ -433,6 +449,10 @@ private:
         sock._next_connect_attempt = clock::time_point::min();
         sock._pid = 0;
         sock._timestamp_second = std::numeric_limits<time_t>::min();
+        sock._lost = 0;
+        sock._stalls = 0;
+        sock._stall_time = {};
+        sock._next_stall_warning = clock::time_point::min();
     }
     static void register_atfork_handler() noexcept {
         static const bool registered = [] {
@@ -550,7 +570,19 @@ syslog_socket::send_result syslog_socket::send_one(int priority, std::string_vie
         msghdr mh = {};
         mh.msg_iov = iov;
         mh.msg_iovlen = truncated ? 3 : 2;
-        if (::sendmsg(_fd, &mh, MSG_NOSIGNAL) >= 0) {
+        // Try without waiting first, so that we know when we have to wait.
+        auto sent = ::sendmsg(_fd, &mh, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent < 0 && errno == EAGAIN) {
+            auto start = clock::now();
+            do {
+                sent = ::sendmsg(_fd, &mh, MSG_NOSIGNAL);
+            } while (sent < 0 && errno == EINTR);
+            auto err = errno;
+            ++_stalls;
+            _stall_time += clock::now() - start;
+            errno = err;
+        }
+        if (sent >= 0) {
             return send_result::sent;
         }
         switch (errno) {
@@ -578,18 +610,71 @@ syslog_socket::send_result syslog_socket::send_one(int priority, std::string_vie
     }
 }
 
+syslog_socket::send_result syslog_socket::send_warning(std::string_view text) noexcept {
+    std::array<char, 256> static_buf;
+    internal::log_buf buf(static_buf.data(), static_buf.size());
+    fmt::format_to(buf.back_insert_begin(), " [shard {}] syslog - {}", this_shard_id(), text);
+    return send_one(LOG_USER | LOG_WARNING, buf.view());
+}
+
+syslog_socket::send_result syslog_socket::report_lost() noexcept {
+    if (!_lost) {
+        return send_result::sent;
+    }
+    std::array<char, 128> static_buf;
+    internal::log_buf buf(static_buf.data(), static_buf.size());
+    fmt::format_to(buf.back_insert_begin(), "{} messages lost, could not deliver them to the system logger", _lost);
+    auto result = send_warning(buf.view());
+    if (result == send_result::sent) {
+        _lost = 0;
+    }
+    return result;
+}
+
+void syslog_socket::report_stalls() noexcept {
+    if (!_stalls) {
+        return;
+    }
+    auto now = clock::now();
+    if (now < _next_stall_warning) {
+        return;
+    }
+    _next_stall_warning = now + stall_warning_interval;
+    std::array<char, 192> static_buf;
+    internal::log_buf buf(static_buf.data(), static_buf.size());
+    fmt::format_to(buf.back_insert_begin(),
+            "system logger queue full, reactor stalled {} times for a total of {} us; consider increasing net.unix.max_dgram_qlen",
+            _stalls, std::chrono::duration_cast<std::chrono::microseconds>(_stall_time).count());
+    // Reset first, as sending the warning can itself stall.
+    _stalls = 0;
+    _stall_time = {};
+    // Not worth retrying: if the system logger still can't keep up, there
+    // will be another warning.
+    (void)send_warning(buf.view());
+}
+
 void syslog_socket::send(int priority, std::string_view msg) noexcept {
     // Two rounds at most: one to discover that the socket died, and one to
     // send over its replacement.
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (_fd < 0 && !connect()) {
+            break;
+        }
+        // Report a gap in the log before the messages that follow it.
+        auto result = report_lost();
+        if (result != send_result::disconnected) {
+            result = send_one(priority, msg);
+        }
+        if (result == send_result::sent) {
+            report_stalls();
             return;
         }
-        if (send_one(priority, msg) != send_result::disconnected) {
-            return;
+        if (result == send_result::rejected) {
+            break;
         }
         reconnect();
     }
+    ++_lost;
 }
 
 } // anonymous namespace

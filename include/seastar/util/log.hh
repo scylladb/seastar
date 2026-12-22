@@ -450,8 +450,10 @@ public:
     ///       stalls the reactor thread, rather than lose messages. To make
     ///       this rare, increase the \c net.unix.max_dgram_qlen sysctl; it
     ///       is sampled when the system logger's socket is created, so it has
-    ///       to be set before that (e.g. at boot). Messages are only dropped
-    ///       if the system logger cannot be reached at all.
+    ///       to be set before that (e.g. at boot). A rate-limited warning
+    ///       is logged when this happens. Messages are only dropped if the
+    ///       system logger cannot be reached at all; their number is logged
+    ///       once it can be reached again.
     ///
     /// NOTE: messages from reactor threads always use the \c LOG_USER facility
     ///       and the program's name, regardless of \c openlog(). Other threads
