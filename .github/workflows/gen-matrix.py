@@ -201,7 +201,7 @@ SPECIAL_ITEMS: list[dict[str, Any]] = [
         "arch": "x86",
         "mode": "fuzz",
         "reactor-backend": "linux-aio",
-        "test-args": "-- -R 'Seastar.fuzz.'",
+        "test-args": "-- -R Seastar.fuzz.",
     },
 ]
 
