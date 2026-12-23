@@ -160,6 +160,20 @@ class connection : public boost::intrusive::list_base_hook<> {
     // protocol would make disagree.
     listener_entry* _listener = nullptr;
     const bool _tls;
+    // What handlers see as http::request::client_gone. Shared with the wait for the
+    // input to shut down, which can end after this connection is destroyed. Null
+    // when the server does not detect that clients go away.
+    struct client_gone_state {
+        abort_source client_gone;
+        // Set before the server shuts the input down itself, so that the end of input
+        // which follows is not taken for the client going away.
+        bool own_shutdown = false;
+    };
+    lw_shared_ptr<client_gone_state> _client_gone;
+    // Resolves when the input is shut down, by the client or by the server.
+    future<> _input_shut_down = make_ready_future<>();
+    // Shut the input down for the server's own reasons.
+    void shutdown_input();
 public:
 
     connection(http_server& server, connected_socket&& fd, bool tls)
@@ -273,6 +287,7 @@ class http_server {
     size_t _content_length_limit = std::numeric_limits<size_t>::max();
     size_t _request_size_limit = 32 * 1024;
     bool _content_streaming = false;
+    bool _client_gone_detection = false;
     std::optional<sstring> _server_header = sstring("Seastar httpd");
     bool _generate_date_header = true;
     gate _task_gate;
@@ -306,6 +321,17 @@ public:
     bool get_content_streaming() const;
 
     void set_content_streaming(bool b);
+
+    /// Whether handlers learn that their client went away, through
+    /// http::request::client_gone. Defaults to false.
+    bool get_client_gone_detection() const;
+
+    /// Sets whether handlers learn that their client went away. It applies to the
+    /// connections that the server accepts from then on. Each such connection
+    /// waits for the end of its input. On the linux-aio reactor backend, this wait
+    /// holds one more I/O control block for each open connection (see the
+    /// --max-networking-io-control-blocks option).
+    void set_client_gone_detection(bool b);
 
     /// Returns the value of the "Server" header that will be added to each response.
     /// std::nullopt means the header will not be added.
