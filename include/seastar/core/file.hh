@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 
 namespace seastar {
 
@@ -221,9 +222,17 @@ public:
     virtual ~file_impl() {}
 
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent*) = 0;
-    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) = 0;
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent*) = 0;
+#if SEASTAR_API_LEVEL >= 11
+    // The iov array, like the buffers it points at, belongs to the caller,
+    // who keeps it valid and unchanged until the returned future resolves.
+    // Seastar does not modify it.
+    virtual future<size_t> write_dma(uint64_t pos, std::span<iovec> iov, io_intent*) = 0;
+    virtual future<size_t> read_dma(uint64_t pos, std::span<iovec> iov, io_intent*) = 0;
+#else
+    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) = 0;
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) = 0;
+#endif
     virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent*) = 0;
 
     virtual future<> flush() = 0;
@@ -422,6 +431,26 @@ public:
         });
     }
 
+#if SEASTAR_API_LEVEL >= 11
+    /// Performs a DMA read into the specified iovecs.
+    ///
+    /// \param pos offset to read from.  Must be aligned to \ref disk_read_dma_alignment.
+    /// \param iov address/size pairs to read into.  Addresses must be aligned,
+    ///            the total length must be aligned too, and there must be at
+    ///            most IOV_MAX entries.  The array, like the buffers it points
+    ///            at, must stay valid and unchanged until the returned future
+    ///            resolves.  Seastar does not modify it.
+    /// \param intent the IO intention confirmation (\ref seastar::io_intent)
+    ///
+    /// \return a future representing the number of bytes actually read.  A short
+    ///         read may happen due to end-of-file or an I/O error.
+    ///
+    /// Note that for this overload, \ref disk_read_max_length corresponds to the sum of
+    /// the iovec sizes.
+    future<size_t> dma_read(uint64_t pos, std::span<iovec> iov, io_intent* intent = nullptr) noexcept {
+        return dma_read_impl(pos, iov, intent);
+    }
+#else
     /// Performs a DMA read into the specified iovec.
     ///
     /// \param pos offset to read from.  Must be aligned to \ref disk_read_dma_alignment.
@@ -437,6 +466,7 @@ public:
     future<size_t> dma_read(uint64_t pos, std::vector<iovec> iov, io_intent* intent = nullptr) noexcept {
         return dma_read_impl(pos, std::move(iov), intent);
     }
+#endif
 
     /// Performs a DMA write from the specified buffer.
     ///
@@ -453,6 +483,26 @@ public:
         return dma_write_impl(pos, reinterpret_cast<const uint8_t*>(buffer), len, intent);
     }
 
+#if SEASTAR_API_LEVEL >= 11
+    /// Performs a DMA write from the specified iovecs.
+    ///
+    /// \param pos offset to write into.  Must be aligned to \ref disk_write_dma_alignment.
+    /// \param iov address/size pairs to write from.  Addresses must be aligned,
+    ///            the total length must be aligned too, and there must be at
+    ///            most IOV_MAX entries.  The array, like the buffers it points
+    ///            at, must stay valid and unchanged until the returned future
+    ///            resolves.  Seastar does not modify it.
+    /// \param intent the IO intention confirmation (\ref seastar::io_intent)
+    ///
+    /// \return a future representing the number of bytes actually written.  A short
+    ///         write may happen due to an I/O error.
+    ///
+    /// Note that for this overload, \ref disk_write_max_length corresponds to the sum of
+    /// the iovec sizes.
+    future<size_t> dma_write(uint64_t pos, std::span<iovec> iov, io_intent* intent = nullptr) noexcept {
+        return dma_write_impl(pos, iov, intent);
+    }
+#else
     /// Performs a DMA write to the specified iovec.
     ///
     /// \param pos offset to write into.  Must be aligned to \ref disk_write_dma_alignment.
@@ -468,6 +518,7 @@ public:
     future<size_t> dma_write(uint64_t pos, std::vector<iovec> iov, io_intent* intent = nullptr) noexcept {
         return dma_write_impl(pos, std::move(iov), intent);
     }
+#endif
 
     /// Causes any previously written data to be made stable on persistent storage.
     ///
@@ -667,8 +718,13 @@ private:
     future<size_t>
     dma_write_impl(uint64_t pos, const uint8_t* buffer, size_t len, io_intent* intent) noexcept;
 
+#if SEASTAR_API_LEVEL >= 11
+    future<size_t>
+    dma_write_impl(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
+#else
     future<size_t>
     dma_write_impl(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
+#endif
 
     future<temporary_buffer<uint8_t>>
     dma_read_impl(uint64_t pos, size_t len, io_intent* intent) noexcept;
@@ -676,8 +732,13 @@ private:
     future<size_t>
     dma_read_impl(uint64_t aligned_pos, uint8_t* aligned_buffer, size_t aligned_len, io_intent* intent) noexcept;
 
+#if SEASTAR_API_LEVEL >= 11
+    future<size_t>
+    dma_read_impl(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
+#else
     future<size_t>
     dma_read_impl(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
+#endif
 
     future<temporary_buffer<uint8_t>>
     dma_read_exactly_impl(uint64_t pos, size_t len, io_intent* intent) noexcept;

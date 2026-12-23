@@ -301,10 +301,23 @@ SEASTAR_TEST_CASE(test_iov_max) {
     auto filename = (t.get_path() / "testfile.tmp").native();
     auto f = open_file_dma(filename, open_flags::rw | open_flags::create).get();
     auto close_f = deferred_close(f);
+#if SEASTAR_API_LEVEL >= 11
+    // The span is the caller's and is not trimmed: more than IOV_MAX
+    // entries are rejected, so the caller feeds at most that many at a time
+    auto is_einval = [] (const std::system_error& e) { return e.code().value() == EINVAL; };
+    BOOST_REQUIRE_EXCEPTION(f.dma_write(0, iovecs).get(), std::system_error, is_einval);
+    auto next_chunk = [] (std::vector<iovec>& iovecs) {
+        return std::span<iovec>(iovecs).first(std::min<size_t>(iovecs.size(), IOV_MAX));
+    };
+#else
+    // The vector is handed over and trimmed to IOV_MAX entries, which
+    // shows as a short write or read
+    auto next_chunk = [] (std::vector<iovec>& iovecs) -> std::vector<iovec>& { return iovecs; };
+#endif
     size_t left = buffer_size * buffer_count;
     size_t position = 0;
     while (left) {
-        auto written = f.dma_write(position, iovecs).get();
+        auto written = f.dma_write(position, next_chunk(iovecs)).get();
         iovecs.erase(iovecs.begin(), iovecs.begin() + written / buffer_size);
         SEASTAR_ASSERT(written % buffer_size == 0);
         position += written;
@@ -320,10 +333,15 @@ SEASTAR_TEST_CASE(test_iov_max) {
         iovecs.emplace_back(iovec { read_buffers.back().get_write(), buffer_size });
     }
 
+#if SEASTAR_API_LEVEL >= 11
+    // Checked once the file has data, as a read past its end returns zero
+    // without looking at the iovecs
+    BOOST_REQUIRE_EXCEPTION(f.dma_read(0, iovecs).get(), std::system_error, is_einval);
+#endif
     left = buffer_size * buffer_count;
     position = 0;
     while (left) {
-        auto read = f.dma_read(position, iovecs).get();
+        auto read = f.dma_read(position, next_chunk(iovecs)).get();
         iovecs.erase(iovecs.begin(), iovecs.begin() + read / buffer_size);
         SEASTAR_ASSERT(read % buffer_size == 0);
         position += read;
@@ -336,6 +354,30 @@ SEASTAR_TEST_CASE(test_iov_max) {
     }
   });
 }
+
+#if SEASTAR_API_LEVEL >= 11
+SEASTAR_TEST_CASE(test_dma_iovec_unaligned_length_rejected) {
+  return tmp_dir::do_with_thread([] (tmp_dir& t) {
+    auto filename = (t.get_path() / "testfile.tmp").native();
+    auto f = open_file_dma(filename, open_flags::rw | open_flags::create).get();
+    auto close_f = deferred_close(f);
+    auto align = f.disk_write_dma_alignment();
+    auto buf = allocate_aligned_buffer<char>(align * 2, f.memory_dma_alignment());
+    // Both addresses are aligned, the total length is not. The vector
+    // overloads of older API levels used to shorten the tail to fit, a
+    // span is the caller's and is rejected instead.  The read alignment
+    // may be smaller than the write one (a sector vs a block on XFS), so
+    // the odd tail is half the smaller of the two to be unaligned for both
+    auto odd = std::min(align, f.disk_read_dma_alignment()) / 2;
+    std::vector<iovec> iovecs = { { buf.get(), align }, { buf.get() + align, odd } };
+    auto is_einval = [] (const std::system_error& e) { return e.code().value() == EINVAL; };
+    BOOST_REQUIRE_EXCEPTION(f.dma_write(0, iovecs).get(), std::system_error, is_einval);
+    // Give the read something to read, else it returns zero at once
+    BOOST_REQUIRE_EQUAL(f.dma_write(0, buf.get(), align * 2).get(), align * 2);
+    BOOST_REQUIRE_EXCEPTION(f.dma_read(0, iovecs).get(), std::system_error, is_einval);
+  });
+}
+#endif
 
 SEASTAR_THREAD_TEST_CASE(test_sanitize_iovecs) {
     auto buf = temporary_buffer<char>::aligned(4096, 4096);
@@ -712,13 +754,21 @@ public:
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent*) override {
         abort();
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> write_dma(uint64_t pos, std::span<iovec> iov, io_intent*) override {
+#else
     virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) override {
+#endif
         abort();
     }
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent*) override {
         abort();
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> read_dma(uint64_t pos, std::span<iovec> iov, io_intent*) override {
+#else
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) override {
+#endif
         abort();
     }
     virtual future<> flush(void) override {
@@ -1269,8 +1319,16 @@ class test_posix_file_impl : public posix_file_impl {
 public:
     static constexpr size_t block_size = 512;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* i) noexcept override { abort(); }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> write_dma(uint64_t pos, std::span<iovec> iov, io_intent* i) noexcept override { abort(); }
+#else
     virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* i) noexcept override { abort(); }
+#endif
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> read_dma(uint64_t pos, std::span<iovec> iov, io_intent* i) noexcept override { abort(); }
+#else
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* i) noexcept override { abort(); }
+#endif
     virtual std::unique_ptr<seastar::file_handle_impl> dup() override { abort(); }
 
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* i) noexcept override {

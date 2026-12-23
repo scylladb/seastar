@@ -82,6 +82,12 @@ versions of the API. For example:
    - Seastar_API_LEVEL=10 makes co_return and promise.set_value() semantics
      closer to those of plain C++ return regarding how they convert
      expressions used as their arguments to the declared type.
+   - Seastar_API_LEVEL=11 makes the vectored file::dma_read()/dma_write()
+     and file_impl::read_dma()/write_dma() take a std::span<iovec> that the
+     caller keeps valid and unchanged until the returned future resolves,
+     instead of a std::vector<iovec> handed over to Seastar. The iovecs must
+     add up to an aligned length and be at most IOV_MAX, they are no longer
+     trimmed.
 
 
 Applications can use an old API_LEVEL during a transition
@@ -126,6 +132,7 @@ API Level History
 |  8  |  2025-08  |         | noncopyable function in json_return_type     |
 |  9  |  2025-08  |         | data_sink_impl new API                       |
 | 10  |  2026-04  |         | co_return and set_value strict type semantics |
+| 11  |  2026-12  |         | vectored file DMA takes a caller-owned span   |
 
 Note: The "Mandatory" column indicates when backward-compatibility
 support for the API preceding the new level was removed.
