@@ -24,7 +24,7 @@
 #include <seastar/core/prometheus.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/relabel_config.hh>
-#include <seastar/core/internal/estimated_histogram.hh>
+#include <seastar/core/estimated_histogram.hh>
 #include <seastar/util/closeable.hh>
 #include "../../apps/lib/stop_signal.hh"
 #include <map>
@@ -100,8 +100,8 @@ struct convert<config> {
 };
 
 }
-std::function<sm::internal::time_estimated_histogram()> make_histogram_fun(const metric_def& c) {
-    sm::internal::time_estimated_histogram histogram;
+std::function<sm::time_estimated_histogram()> make_histogram_fun(const metric_def& c) {
+    sm::time_estimated_histogram histogram;
     for (const auto& v : c.values) {
         histogram.add_micro(v);
     }
@@ -110,7 +110,7 @@ std::function<sm::internal::time_estimated_histogram()> make_histogram_fun(const
 
 sm::impl::metric_definition_impl make_metrics_definition(const metric_def& jc) {
     if (jc.type == "histogram") {
-        sm::internal::time_estimated_histogram histogram;
+        sm::time_estimated_histogram histogram;
         for (const auto& v : jc.values) {
             histogram.add_micro(v);
         }
