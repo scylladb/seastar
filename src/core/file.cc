@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <limits.h>
 #include <seastar/util/assert.hh>
 
 #define __user /* empty */  // for xfs includes, below
@@ -603,10 +604,9 @@ posix_file_impl::do_write_dma(uint64_t pos, const void* buffer, size_t len, io_i
 
 future<size_t>
 posix_file_impl::do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
-    auto len = internal::sanitize_iovecs(iov, _disk_write_dma_alignment);
-    auto req = internal::io_request::make_writev(_fd, pos, iov, _nowait_works == nowait_mode::yes);
+    internal::sanitize_iovecs(iov, _disk_write_dma_alignment);
     // The request points into iov, so it lives until the request resolves
-    return _io_queue.submit_io_write(len, std::move(req), intent).finally([iov = std::move(iov)] {});
+    return do_write_dma(pos, std::span<iovec>(iov), intent).finally([iov = std::move(iov)] {});
 }
 
 future<size_t>
@@ -617,10 +617,44 @@ posix_file_impl::do_read_dma(uint64_t pos, void* buffer, size_t len, io_intent* 
 
 future<size_t>
 posix_file_impl::do_read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
-    auto len = internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
-    auto req = internal::io_request::make_readv(_fd, pos, iov, _nowait_works == nowait_mode::yes || _nowait_works == nowait_mode::read_only);
+    internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
     // The request points into iov, so it lives until the request resolves
-    return _io_queue.submit_io_read(len, std::move(req), intent).finally([iov = std::move(iov)] {});
+    return do_read_dma(pos, std::span<iovec>(iov), intent).finally([iov = std::move(iov)] {});
+}
+
+// A vectored request must respect the kernel's limit on the number of
+// entries and, like a plain-buffer one, add up to an aligned length.  The
+// vector overloads trim the vector to fit; a span belongs to the caller, so
+// it is checked instead
+static std::optional<size_t> checked_iovec_len(std::span<const iovec> iov, size_t alignment) noexcept {
+    if (iov.size() > IOV_MAX) {
+        return std::nullopt;
+    }
+    auto len = internal::iovec_len(iov);
+    if (len & (alignment - 1)) {
+        return std::nullopt;
+    }
+    return len;
+}
+
+future<size_t>
+posix_file_impl::do_write_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept {
+    auto len = checked_iovec_len(iov, _disk_write_dma_alignment);
+    if (!len) {
+        return make_exception_future<size_t>(std::system_error(EINVAL, std::system_category(), "vectored write: too many iovecs or unaligned total length"));
+    }
+    auto req = internal::io_request::make_writev(_fd, pos, iov, _nowait_works == nowait_mode::yes);
+    return _io_queue.submit_io_write(*len, std::move(req), intent);
+}
+
+future<size_t>
+posix_file_impl::do_read_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept {
+    auto len = checked_iovec_len(iov, _disk_read_dma_alignment);
+    if (!len) {
+        return make_exception_future<size_t>(std::system_error(EINVAL, std::system_category(), "vectored read: too many iovecs or unaligned total length"));
+    }
+    auto req = internal::io_request::make_readv(_fd, pos, iov, _nowait_works == nowait_mode::yes || _nowait_works == nowait_mode::read_only);
+    return _io_queue.submit_io_read(*len, std::move(req), intent);
 }
 
 future<size_t>

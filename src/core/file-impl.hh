@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 #include <sys/uio.h>
 
@@ -172,6 +173,10 @@ protected:
     future<size_t> do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
     future<size_t> do_read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept;
     future<size_t> do_read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
+    // The iov array stays the caller's and must outlive the request.  It
+    // must have at most IOV_MAX entries adding up to an aligned length
+    future<size_t> do_write_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
+    future<size_t> do_read_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
     template <typename FileImpl>
     std::unique_ptr<seastar::file_handle_impl> do_dup();
 };
