@@ -36,6 +36,7 @@
 #include <optional>
 #include <set>
 #include <memory>
+#include <concepts>
 
 /// \defgroup program-options Program Options
 ///
@@ -86,25 +87,50 @@ public:
     using base::begin;
     using base::end;
 
-    friend bool operator==(const string_map&, const string_map&);
-    friend bool operator!=(const string_map&, const string_map&);
+    friend bool operator==(const string_map& lhs, const string_map& rhs) {
+        return static_cast<const base&>(lhs) == static_cast<const base&>(rhs);
+    }
+
+    friend bool operator!=(const string_map& lhs, const string_map& rhs) {
+        return !(lhs == rhs);
+    }
+
+    friend std::istream& operator>>(std::istream& is, string_map&);
+    friend std::ostream& operator<<(std::ostream& os, const string_map&);
 };
 
-inline bool operator==(const string_map& lhs, const string_map& rhs) {
-    return static_cast<const string_map::base&>(lhs) == static_cast<const string_map::base&>(rhs);
+// Deprecated: the operators are hidden friends of string_map. These overloads
+// only keep code that names them (as in
+// `seastar::program_options::operator==(a, b)`) compiling during the
+// transition; an operator expression prefers the friends.
+template <std::same_as<string_map> Map>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator==(const Map& lhs, const Map& rhs) {
+    return lhs == rhs;
 }
 
-inline bool operator!=(const string_map& lhs, const string_map& rhs) {
-    return !(lhs == rhs);
+template <std::same_as<string_map> Map>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator!=(const Map& lhs, const Map& rhs) {
+    return lhs != rhs;
+}
+
+template <std::same_as<string_map> Map>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::istream& operator>>(std::istream& is, Map& m) {
+    return is >> m;
+}
+
+template <std::same_as<string_map> Map>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const Map& m) {
+    return os << m;
 }
 
 ///
 /// \brief Query the value of a key in a \c string_map, or a default value if the key doesn't exist.
 ///
 sstring get_or_default(const string_map&, const sstring& key, const sstring& def = sstring());
-
-std::istream& operator>>(std::istream& is, string_map&);
-std::ostream& operator<<(std::ostream& os, const string_map&);
 
 /// \cond internal
 

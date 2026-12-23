@@ -37,6 +37,7 @@
 #include <boost/functional/hash.hpp>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/semaphore.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -83,11 +84,20 @@ public:
         return {_id << 16 | shard};
     }
     constexpr connection_id(uint64_t id) : _id(id) {}
+
+    friend std::ostream& operator<<(std::ostream&, const connection_id&);
 };
 
-inline constexpr connection_id invalid_connection_id = connection_id::make_invalid_id();
+// Deprecated: operator<< is a hidden friend of connection_id. This overload
+// only keeps code that names it (as in `seastar::rpc::operator<<(os, id)`)
+// compiling during the transition; an operator expression prefers the friend.
+template <std::same_as<connection_id> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& id) {
+    return os << id;
+}
 
-std::ostream& operator<<(std::ostream&, const connection_id&);
+inline constexpr connection_id invalid_connection_id = connection_id::make_invalid_id();
 
 class server;
 
