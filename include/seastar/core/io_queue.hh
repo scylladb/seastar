@@ -59,7 +59,6 @@ class queued_io_request;
 class io_group;
 
 using io_group_ptr = std::shared_ptr<io_group>;
-using iovec_keeper = std::vector<::iovec>;
 
 class io_queue {
 public:
@@ -95,8 +94,10 @@ private:
 
     priority_class_data& find_or_create_class(scheduling_group sg);
     priority_class_group_data& find_or_create_class_group(scheduling_supergroup ssg);
-    future<size_t> queue_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept;
-    future<size_t> queue_one_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept;
+    // The request may point at memory (e.g. an iovec array) that the caller
+    // must keep alive until the returned future resolves
+    future<size_t> queue_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent) noexcept;
+    future<size_t> queue_one_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent) noexcept;
 
     // The fields below are going away, they are just here so we can implement deprecated
     // functions that used to be provided by the fair_queue and are going away (from both
@@ -161,8 +162,8 @@ public:
 
     stream_id request_stream(internal::io_direction_and_length dnl) const noexcept;
 
-    future<size_t> submit_io_read(size_t len, internal::io_request req, io_intent* intent, iovec_keeper iovs = {}) noexcept;
-    future<size_t> submit_io_write(size_t len, internal::io_request req, io_intent* intent, iovec_keeper iovs = {}) noexcept;
+    future<size_t> submit_io_read(size_t len, internal::io_request req, io_intent* intent) noexcept;
+    future<size_t> submit_io_write(size_t len, internal::io_request req, io_intent* intent) noexcept;
 
     void submit_request(io_desc_read_write* desc, internal::io_request req) noexcept;
     void cancel_request(queued_io_request& req) noexcept;
