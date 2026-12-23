@@ -23,6 +23,7 @@
 
 #include <deque>
 #include <numeric>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -71,13 +72,21 @@ public:
     virtual future<size_t> write_dma(uint64_t, const void*, size_t, io_intent*) noexcept override {
         return make_exception_future<size_t>(std::bad_function_call());
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> write_dma(uint64_t, std::span<iovec>, io_intent*) noexcept override {
+#else
     virtual future<size_t> write_dma(uint64_t, std::vector<iovec>, io_intent*) noexcept override {
+#endif
         return make_exception_future<size_t>(std::bad_function_call());
     }
     virtual future<size_t> read_dma(uint64_t pos, void*, size_t len, io_intent*) noexcept override {
         return make_ready_future<size_t>(verify_read(pos, len));
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> read_dma(uint64_t pos, std::span<iovec> iov, io_intent*) noexcept override {
+#else
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) noexcept override {
+#endif
         auto length = std::accumulate(iov.begin(), iov.end(), size_t(0),
                                       [] (size_t len, const iovec& iov) { return len + iov.iov_len; });
         return make_ready_future<size_t>(verify_read(pos, length));
@@ -149,13 +158,21 @@ public:
         std::copy_n(static_cast<const char*>(buffer), written, _data.begin() + pos);
         return make_ready_future<size_t>(written);
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> write_dma(uint64_t, std::span<iovec>, io_intent*) noexcept override {
+#else
     virtual future<size_t> write_dma(uint64_t, std::vector<iovec>, io_intent*) noexcept override {
+#endif
         return make_exception_future<size_t>(std::bad_function_call());
     }
     virtual future<size_t> read_dma(uint64_t, void*, size_t, io_intent*) noexcept override {
         return make_exception_future<size_t>(std::bad_function_call());
     }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> read_dma(uint64_t, std::span<iovec>, io_intent*) noexcept override {
+#else
     virtual future<size_t> read_dma(uint64_t, std::vector<iovec>, io_intent*) noexcept override {
+#endif
         return make_exception_future<size_t>(std::bad_function_call());
     }
     virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t, size_t, io_intent*) noexcept override {
