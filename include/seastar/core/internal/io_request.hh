@@ -143,7 +143,7 @@ public:
 
     // No copy of iov is made: the returned request points at iov's data(), whose lifetime must extend
     // until the request is complete.
-    static io_request make_readv(int fd, uint64_t pos, std::vector<iovec>& iov, bool nowait_works) {
+    static io_request make_readv(int fd, uint64_t pos, std::span<iovec> iov, bool nowait_works) {
         io_request req;
         req._readv = {
           .op = operation::readv,
@@ -411,7 +411,7 @@ private:
     }
     std::vector<part> split_buffer(size_t max_length);
 
-    io_request sub_req_iovec(size_t pos, std::vector<iovec>& iov) const {
+    io_request sub_req_iovec(size_t pos, std::span<iovec> iov) const {
         io_request sub_req;
         // readv_op and writev_op share the same layout, so we don't handle
         // them separately
