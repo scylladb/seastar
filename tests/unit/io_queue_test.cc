@@ -374,14 +374,15 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
         BOOST_REQUIRE_EQUAL(sub_op.size, size);
         BOOST_REQUIRE_EQUAL(sub_op.addr, reinterpret_cast<void*>(mem));
         BOOST_REQUIRE_EQUAL(sub_op.nowait_works, op.nowait_works);
-        BOOST_REQUIRE_EQUAL(parts[idx].iovecs.size(), 0);
         BOOST_REQUIRE_EQUAL(parts[idx].size, sub_op.size);
     };
 
     // No split
     {
         internal::io_request req = internal::io_request::make_read(5, 13, reinterpret_cast<void*>(0x420), 17, true);
-        auto parts = req.split(21);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(21, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 1);
         ensure(parts, req, 0, 13, 17, 0x420);
     }
@@ -389,7 +390,9 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
     // Without tail
     {
         internal::io_request req = internal::io_request::make_read(7, 24, reinterpret_cast<void*>(0x4321), 24, true);
-        auto parts = req.split(12);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(12, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 2);
         ensure(parts, req, 0, 24,      12, 0x4321);
         ensure(parts, req, 1, 24 + 12, 12, 0x4321 + 12);
@@ -398,7 +401,9 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
     // With tail
     {
         internal::io_request req = internal::io_request::make_read(9, 42, reinterpret_cast<void*>(0x1234), 33, true);
-        auto parts = req.split(13);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(13, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 3);
         ensure(parts, req, 0, 42,      13, 0x1234);
         ensure(parts, req, 1, 42 + 13, 13, 0x1234 + 13);
@@ -420,6 +425,12 @@ static void show_request(const internal::io_request& req, void* buf_off, std::st
     }
 }
 
+// The iovecs a (vectored) request or part points at
+static std::span<const ::iovec> request_iovecs(const internal::io_request& req) {
+    const auto& op = req.as<internal::io_request::operation::readv>();
+    return std::span<const ::iovec>(op.iovec, op.iov_len);
+}
+
 static void show_request_parts(const std::vector<internal::io_request::part>& parts, void* buf_off) {
     if (!seastar_logger.is_enabled(log_level::trace)) {
         return;
@@ -427,11 +438,7 @@ static void show_request_parts(const std::vector<internal::io_request::part>& pa
 
     seastar_logger.trace("{} parts", parts.size());
     for (const auto& p : parts) {
-        seastar_logger.trace("  size={} iovecs={}", p.size, p.iovecs.size());
-        seastar_logger.trace("  {} iovecs on part:", p.iovecs.size());
-        for (const auto& iov : p.iovecs) {
-            seastar_logger.trace("    base={} len={}", reinterpret_cast<uintptr_t>(iov.iov_base) - reinterpret_cast<uintptr_t>(buf_off), iov.iov_len);
-        }
+        seastar_logger.trace("  size={}", p.size);
         show_request(p.req, buf_off, "  ");
     }
 }
@@ -443,7 +450,7 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         memset(large_buffer, 0, sizeof(large_buffer));
     };
 
-    auto bump_buffer = [] (const std::vector<::iovec>& vecs) {
+    auto bump_buffer = [] (std::span<const ::iovec> vecs) {
         for (auto&& v : vecs) {
             for (unsigned i = 0; i < v.iov_len; i++) {
                 (reinterpret_cast<char*>(v.iov_base))[i]++;
@@ -476,14 +483,8 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         const auto& sub_op = parts[idx].req.as<internal::io_request::operation::writev>();
         BOOST_REQUIRE_EQUAL(sub_op.fd, op.fd);
         BOOST_REQUIRE_EQUAL(sub_op.pos, pos);
-        BOOST_REQUIRE_EQUAL(sub_op.iov_len, parts[idx].iovecs.size());
         BOOST_REQUIRE_EQUAL(sub_op.nowait_works, op.nowait_works);
-        BOOST_REQUIRE_EQUAL(parts[idx].size, internal::iovec_len(parts[idx].iovecs));
-
-        for (unsigned iov = 0; iov < parts[idx].iovecs.size(); iov++) {
-            BOOST_REQUIRE_EQUAL(sub_op.iovec[iov].iov_base, parts[idx].iovecs[iov].iov_base);
-            BOOST_REQUIRE_EQUAL(sub_op.iovec[iov].iov_len, parts[idx].iovecs[iov].iov_len);
-        }
+        BOOST_REQUIRE_EQUAL(parts[idx].size, internal::iovec_len(request_iovecs(parts[idx].req)));
     };
 
     std::default_random_engine& reng = testing::local_random_engine;
@@ -521,9 +522,19 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         size_t max_len = dice(reng) * 3;
         unsigned nr_parts = (total + max_len - 1) / max_len;
         seastar_logger.debug("Split {} into {}-bytes ({} parts)", total, max_len, nr_parts);
-        auto parts = req.split(max_len);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(max_len, iovecs);
         show_request_parts(parts, large_buffer);
         BOOST_REQUIRE_EQUAL(parts.size(), nr_parts);
+        // Every part points into the shared array, and the array has no
+        // entries beyond what the parts cover
+        size_t nr_part_iovecs = 0;
+        for (const auto& p : parts) {
+            auto piov = request_iovecs(p.req);
+            BOOST_REQUIRE(piov.data() >= iovecs.data() && piov.data() + piov.size() <= iovecs.data() + iovecs.size());
+            nr_part_iovecs += piov.size();
+        }
+        BOOST_REQUIRE_EQUAL(nr_part_iovecs, iovecs.size());
 
         size_t parts_total = 0;
         for (unsigned p = 0; p < nr_parts; p++) {
@@ -532,7 +543,7 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
                 BOOST_REQUIRE_EQUAL(parts[p].size, max_len);
             }
             parts_total += parts[p].size;
-            bump_buffer(parts[p].iovecs);
+            bump_buffer(request_iovecs(parts[p].req));
         }
         BOOST_REQUIRE_EQUAL(parts_total, total);
         check_buffer(total, 2);
