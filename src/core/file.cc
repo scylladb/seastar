@@ -605,7 +605,8 @@ future<size_t>
 posix_file_impl::do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
     auto len = internal::sanitize_iovecs(iov, _disk_write_dma_alignment);
     auto req = internal::io_request::make_writev(_fd, pos, iov, _nowait_works == nowait_mode::yes);
-    return _io_queue.submit_io_write(len, std::move(req), intent, std::move(iov));
+    // The request points into iov, so it lives until the request resolves
+    return _io_queue.submit_io_write(len, std::move(req), intent).finally([iov = std::move(iov)] {});
 }
 
 future<size_t>
@@ -618,7 +619,8 @@ future<size_t>
 posix_file_impl::do_read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
     auto len = internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
     auto req = internal::io_request::make_readv(_fd, pos, iov, _nowait_works == nowait_mode::yes || _nowait_works == nowait_mode::read_only);
-    return _io_queue.submit_io_read(len, std::move(req), intent, std::move(iov));
+    // The request points into iov, so it lives until the request resolves
+    return _io_queue.submit_io_read(len, std::move(req), intent).finally([iov = std::move(iov)] {});
 }
 
 future<size_t>
