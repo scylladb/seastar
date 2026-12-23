@@ -14,6 +14,11 @@
 # the pull request cover letter (its title and description) as the message:
 #
 # ./scripts/pull_github_pr.sh --squash 6007
+#
+# The resulting commit is always signed, regardless of commit.gpgsign, so
+# git must have a usable signing key (see user.signingKey and gpg.format in
+# git-config(1)). The individual commits of a merged pull request are left
+# as their author made them.
 
 set -e
 
@@ -126,11 +131,11 @@ if [[ -n "$SQUASH" ]]; then
             exit 1
         fi
     fi
-    git commit --author="$author" -m "$PR_TITLE" -m "${descr}${closes}"
+    git commit -S --author="$author" -m "$PR_TITLE" -m "${descr}${closes}"
 elif [[ $nr_commits == 1 ]]; then
     commit=$(git log --pretty=oneline HEAD..FETCH_HEAD | awk '{print $1}')
     message="$(git log -1 "$commit" --format="format:%s%n%n%b")"
-    if ! git cherry-pick "$commit"; then
+    if ! git cherry-pick -S "$commit"; then
         echo "Cherry-pick failed. You are now in a subshell. Either resolve with git cherry-pick --continue or git cherry-pick --abort, then exit the subshell"
         head_before="$(git rev-parse HEAD)"
         bash
@@ -139,10 +144,10 @@ elif [[ $nr_commits == 1 ]]; then
             exit 1
         fi
     fi
-    git commit --amend -m "${message}${closes}"
+    git commit -S --amend -m "${message}${closes}"
 else
-    git merge --no-ff --log=1000 FETCH_HEAD -m "Merge '$PR_TITLE' from $USER_NAME" -m "${PR_DESCR}${closes}"
+    git merge -S --no-ff --log=1000 FETCH_HEAD -m "Merge '$PR_TITLE' from $USER_NAME" -m "${PR_DESCR}${closes}"
 fi
 # commentChar=auto keeps the editor's cleanup from eating lines of the pull
 # request description that start with a '#', e.g. markdown headings
-git -c core.commentChar=auto commit --amend # for a manual double-check
+git -c core.commentChar=auto commit -S --amend # for a manual double-check
