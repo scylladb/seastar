@@ -26,6 +26,7 @@
 #include <seastar/util/assert.hh>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -390,7 +391,10 @@ public:
     }
 
     struct part;
-    std::vector<part> split(size_t max_length);
+    // Cuts the request into parts of at most max_length bytes each.  The
+    // parts of a vectored request point into the returned iovecs, which
+    // the caller keeps alive for as long as the parts are in use
+    std::pair<std::vector<part>, std::vector<::iovec>> split(size_t max_length);
 
 private:
     io_request sub_req_buffer(size_t pos, size_t len) const {
@@ -427,13 +431,12 @@ private:
         };
         return sub_req;
     }
-    std::vector<part> split_iovec(size_t max_length);
+    std::pair<std::vector<part>, std::vector<::iovec>> split_iovec(size_t max_length);
 };
 
 struct io_request::part {
     io_request req;
     size_t size;
-    std::vector<::iovec> iovecs;
 };
 
 // Helper pair of IO direction and length
