@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # The actions are pinned by commit, so they need a nudge to pick up fixes.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  # The hash-locked tools that the lint workflows install.
+  - package-ecosystem: uv
+    directory: /.github/requirements
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      lint-tools:
+        patterns: ["*"]

@@ -21,8 +21,8 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "covertable",
-#   "ruamel.yaml",
+#   "covertable==3.2.0",
+#   "ruamel.yaml==0.19.1",
 # ]
 # ///
 """
@@ -201,7 +201,7 @@ SPECIAL_ITEMS: list[dict[str, Any]] = [
         "arch": "x86",
         "mode": "fuzz",
         "reactor-backend": "linux-aio",
-        "test-args": "-- -R 'Seastar.fuzz.'",
+        "test-args": "-- -R Seastar.fuzz.",
     },
 ]
 

@@ -1,5 +1,8 @@
 name: Alpine Linux
 
+permissions:
+  contents: read
+
 on:
   pull_request:
   workflow_dispatch:  # Allows manual triggering
@@ -12,11 +15,13 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     container:
-      image: alpine:latest
+      image: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      with:
+        persist-credentials: false
 
     - name: Install build dependencies
       run: |

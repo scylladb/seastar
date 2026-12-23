@@ -1,5 +1,8 @@
 name: Verify Dockerfile Build
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
@@ -18,6 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             docker/dev/Dockerfile
             install-dependencies.sh
