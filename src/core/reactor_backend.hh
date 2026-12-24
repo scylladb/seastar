@@ -60,11 +60,43 @@ namespace seastar {
 
 class reactor;
 class thread_pool;
+
+// Destroys a reactor backend's AIO contexts, concurrently.
+//
+// io_destroy() returns only after the kernel has waited for two RCU grace
+// periods, 15-20 ms in all on a typical machine, even if the context has
+// no work left. A backend that destroyed its contexts one after another
+// would add these waits up, which slows down the exit of every application,
+// and matters for short-lived ones such as tests. So the contexts hand
+// themselves to this class, and start() destroys all of them at once, each
+// on a thread of its own, without waiting for them. The destructor destroys
+// the contexts which start() didn't, and waits for all the threads. The
+// backend must declare it before its contexts, so that it is destroyed
+// after them.
+class aio_context_destroyer {
+    std::vector<internal::linux_abi::aio_context_t> _contexts;
+    std::vector<std::jthread> _threads;
+    void start_threads(size_t first) noexcept;
+public:
+    aio_context_destroyer() = default;
+    aio_context_destroyer(const aio_context_destroyer&) = delete;
+    aio_context_destroyer& operator=(const aio_context_destroyer&) = delete;
+    ~aio_context_destroyer();
+    // Destroys the context in start() or in the destructor, or right away
+    // if the context cannot be added.
+    void add(internal::linux_abi::aio_context_t io_context) noexcept;
+    // Starts destroying the contexts added so far.
+    void start() noexcept;
+};
+
 // FIXME: merge it with storage context below. At this point the
 // main thing to do is unify the iocb list
 struct aio_general_context {
-    explicit aio_general_context(size_t nr);
+    aio_general_context(size_t nr, aio_context_destroyer& destroyer);
     ~aio_general_context();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
+    aio_context_destroyer& destroyer;
     internal::linux_abi::aio_context_t io_context{};
     std::unique_ptr<internal::linux_abi::iocb*[]> iocbs;
     internal::linux_abi::iocb** last;
@@ -94,6 +126,7 @@ class aio_storage_context {
     };
 
     reactor& _r;
+    aio_context_destroyer& _destroyer;
     internal::linux_abi::aio_context_t _io_context;
     boost::container::static_vector<internal::linux_abi::iocb*, max_aio> _submission_queue;
     iocb_pool _iocb_pool;
@@ -120,8 +153,10 @@ class aio_storage_context {
     std::unique_ptr<thread_pool> _aio_thread_pool;
 
 public:
-    explicit aio_storage_context(reactor& r);
+    aio_storage_context(reactor& r, aio_context_destroyer& destroyer);
     ~aio_storage_context();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
 
     bool reap_completions();
     bool submit_work();
@@ -177,13 +212,15 @@ struct smp_wakeup_aio_completion : public fd_kernel_completion,
 // Common aio-based Implementation of the task quota and hrtimer.
 class preempt_io_context {
     reactor& _r;
-    aio_general_context _context{2};
+    aio_general_context _context;
 
     task_quota_aio_completion _task_quota_aio_completion;
     hrtimer_aio_completion _hrtimer_aio_completion;
 public:
-    preempt_io_context(reactor& r, file_desc& task_quota, file_desc& hrtimer);
+    preempt_io_context(reactor& r, aio_context_destroyer& destroyer, file_desc& task_quota, file_desc& hrtimer);
     bool service_preempting_io();
+    // Hands the context to the destroyer. It must not be used afterwards.
+    void destroy() noexcept;
 
     size_t flush() {
         return _context.flush();
@@ -264,6 +301,10 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) = 0;
     virtual void start_tick() = 0;
     virtual void stop_tick() = 0;
+    // Called on the reactor's thread when its event loop has ended. The
+    // backend starts destroying its AIO contexts (see aio_context_destroyer),
+    // and must not use them afterwards. Its destructor waits for them.
+    virtual void start_destroying_aio_contexts() noexcept = 0;
     virtual void arm_highres_timer(const ::itimerspec& ts) = 0;
     virtual void reset_preemption_monitor() = 0;
     virtual void request_preemption() = 0;
@@ -305,6 +346,8 @@ private:
     void task_quota_timer_thread_fn();
     future<> get_epoll_future(pollable_fd_state& fd, int event);
     void complete_epoll_event(pollable_fd_state& fd, int events, int event);
+    // Declared before the AIO contexts, to destroy them after their destructors run.
+    aio_context_destroyer _aio_context_destroyer;
     aio_storage_context _storage_context;
     void switch_steady_clock_timers(file_desc& from, file_desc& to);
     void maybe_switch_steady_clock_timers(int timeout, file_desc& from, file_desc& to);
@@ -343,6 +386,7 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) override;
     virtual void start_tick() override;
     virtual void stop_tick() override;
+    virtual void start_destroying_aio_contexts() noexcept override;
     virtual void arm_highres_timer(const ::itimerspec& ts) override;
     virtual void reset_preemption_monitor() override;
     virtual void request_preemption() override;
@@ -357,6 +401,8 @@ public:
 class reactor_backend_aio : public reactor_backend {
     reactor& _r;
     file_desc _hrtimer_timerfd;
+    // Declared before the AIO contexts, to destroy them after their destructors run.
+    aio_context_destroyer _aio_context_destroyer;
     aio_storage_context _storage_context;
     // We use two aio contexts, one for preempting events (the timer tick and
     // signals), the other for non-preempting events (fd poll).
@@ -397,6 +443,7 @@ public:
     virtual void signal_received(int signo, siginfo_t* siginfo, void* ignore) override;
     virtual void start_tick() override;
     virtual void stop_tick() override;
+    virtual void start_destroying_aio_contexts() noexcept override;
     virtual void arm_highres_timer(const ::itimerspec& its) override;
     virtual void reset_preemption_monitor() override;
     virtual void request_preemption() override;
