@@ -303,3 +303,26 @@ BOOST_AUTO_TEST_CASE(test_shared_ptr_converting_assign_from_own_member) {
     do_test_converting_assign_from_own_member([](auto& head) { head = head->get_next(); });
     do_test_converting_assign_from_own_member([](auto& head) { head = std::move(head->get_next()); });
 }
+
+// The count is next to it, 64 bytes before it, because of its alignment.
+struct aligned_object {
+    alignas(64) int x = 0;
+};
+
+template <typename T>
+static void check_hash_of_get(const lw_shared_ptr<T>& p) {
+    BOOST_REQUIRE_EQUAL(std::hash<lw_shared_ptr<T>>()(p), std::hash<T*>()(p.get()));
+}
+
+// Like std::hash<std::shared_ptr<T>>, which the C++ standard defines as the
+// hash of get() ([util.smartptr.hash]), std::hash<lw_shared_ptr<T>> hashes
+// the object's address, not its count's. So a raw pointer to the object,
+// with std::hash<T*>, can be used to look up the pointer in a hash table.
+BOOST_AUTO_TEST_CASE(test_lw_shared_ptr_hash_is_hash_of_get) {
+    check_hash_of_get(make_lw_shared<aligned_object>());
+    check_hash_of_get(lw_shared_ptr<aligned_object>());
+    // The count is in the enable_lw_shared_from_this base, after the A base,
+    // which has a virtual table.
+    check_hash_of_get(make_lw_shared<A_esft>());
+    check_hash_of_get(lw_shared_ptr<const A_esft>(make_lw_shared<A_esft>()));
+}
