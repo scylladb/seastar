@@ -38,6 +38,7 @@ namespace net {
 static_assert(std::is_nothrow_move_constructible_v<packet>);
 
 void packet::linearize(size_t at_frag, size_t desired_size) {
+    const bool full_packet = at_frag == 0 && desired_size == len();
     _impl->unuse_internal_data();
     size_t nr_frags = 0;
     size_t accum_size = 0;
@@ -45,11 +46,21 @@ void packet::linearize(size_t at_frag, size_t desired_size) {
         accum_size += _impl->_frags[at_frag + nr_frags].size;
         ++nr_frags;
     }
+    if (full_packet) {
+        // A full-packet linearization must also consume trailing empty fragments.
+        nr_frags = _impl->_nr_frags;
+    }
+    if (!nr_frags) {
+        // There is nothing to linearize (for example, an empty packet).
+        return;
+    }
     std::unique_ptr<char[]> new_frag{new char[accum_size]};
     auto p = new_frag.get();
     for (size_t i = 0; i < nr_frags; ++i) {
         auto& f = _impl->_frags[at_frag + i];
-        p = std::copy(f.base, f.base + f.size, p);
+        if (f.size) {
+            p = std::copy(f.base, f.base + f.size, p);
+        }
     }
     // collapse nr_frags into one fragment
     std::copy(_impl->_frags + at_frag + nr_frags, _impl->_frags + _impl->_nr_frags,
