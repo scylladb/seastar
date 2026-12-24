@@ -32,6 +32,24 @@ using namespace std;
 
 namespace json {
 
+chunked_string::chunked_string(std::vector<chunk_type> chunks) {
+    for (auto& chunk : chunks) {
+        _chunks.push_back(std::move(chunk));
+    }
+}
+
+chunked_string::chunked_string(const chunked_string& o) {
+    for (const auto& chunk : o._chunks) {
+        _chunks.push_back(chunk.clone());
+    }
+}
+
+chunked_string& chunked_string::operator=(const chunked_string& o) {
+    if (this != &o) {
+        *this = chunked_string(o);
+    }
+    return *this;
+}
 
 class json_stream_builder;
 /**

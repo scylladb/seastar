@@ -669,6 +669,7 @@ using seastar::httpd::url;
 
 export namespace seastar::json {
 
+using seastar::json::chunked_string;
 using seastar::json::date_time;
 using seastar::json::formatter;
 using seastar::json::json_base;
