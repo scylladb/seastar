@@ -37,6 +37,9 @@
 
 namespace seastar {
 
+class logger;
+extern logger tls_log;
+
 class net::get_impl {
 public:
     static std::unique_ptr<connected_socket_impl> get(connected_socket s) {
