@@ -221,7 +221,7 @@ class qp {
     std::vector<packet_provider_type> _pkt_providers;
     std::optional<std::array<uint8_t, 128>> _sw_reta;
     circular_buffer<packet> _proxy_packetq;
-    stream<packet> _rx_stream;
+    std::function<future<> (packet)> _rx_fn;
     std::unique_ptr<internal::poller> _tx_poller;
     circular_buffer<packet> _tx_packetq;
 
@@ -273,9 +273,9 @@ public:
     qp& local_queue() { return queue_for_cpu(this_shard_id()); }
     void l2receive(packet p) {
         // FIXME: future is discarded
-        (void)_queues[this_shard_id()]->_rx_stream.produce(std::move(p));
+        (void)futurize_invoke(_queues[this_shard_id()]->_rx_fn, std::move(p));
     }
-    future<> receive(std::function<future<> (packet)> next_packet);
+    void receive(std::function<future<> (packet)> next_packet);
     virtual ethernet_address hw_address() = 0;
     virtual net::hw_features hw_features() = 0;
     virtual rss_key_type rss_key() const { return default_rsskey_40bytes; }
