@@ -26,6 +26,9 @@
 #include <boost/range/adaptor/map.hpp>
 #include <boost/range/algorithm/copy.hpp>
 #include <ranges>
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
 #include <regex>
 #include <stdlib.h>
 #include <unistd.h>
@@ -239,7 +242,55 @@ kernel_memory_reservation() {
     }
 }
 
-size_t calculate_memory(const configuration& c, size_t available_memory, float panic_factor = 1) {
+// Memory the kernel keeps for CMA, such as the Kexec HandOver scratch area
+// that Linux 7.0 kernels can enable by default. CMA holds only movable pages,
+// so the kernel cannot use it for its own allocations, and the default reserve
+// must not count on it. CmaTotal in /proc/meminfo counts only registered CMA
+// areas and shows 0 for the KHO scratch area. The per-zone cma pages in
+// /proc/zoneinfo count the scratch area too, but not after a KHO kexec, which
+// marks it CMA without counting it. CmaFree still sees it then, but only the
+// part that movable pages have not taken yet. Use the largest of the three.
+static
+size_t
+cma_memory() {
+    size_t cma_total = 0;
+    size_t cma_free = 0;
+    size_t zone_pages = 0;
+    try {
+        std::ifstream meminfo("/proc/meminfo");
+        std::string line;
+        while (std::getline(meminfo, line)) {
+            size_t kb;
+            if (std::sscanf(line.c_str(), "CmaTotal: %zu kB", &kb) == 1) {
+                cma_total = kb * 1024;
+            } else if (std::sscanf(line.c_str(), "CmaFree: %zu kB", &kb) == 1) {
+                cma_free = kb * 1024;
+            }
+        }
+        std::ifstream zoneinfo("/proc/zoneinfo");
+        while (std::getline(zoneinfo, line)) {
+            size_t pages;
+            if (std::sscanf(line.c_str(), " cma %zu", &pages) == 1) {
+                zone_pages += pages;
+            }
+        }
+    } catch (...) {
+    }
+    return std::max({cma_total, cma_free, zone_pages * size_t(::sysconf(_SC_PAGESIZE))});
+}
+
+// The CMA memory to add to the default reserve. Memory outside a cgroup
+// memory limit is left to the kernel already, so add only the CMA it does
+// not cover.
+static
+size_t
+cma_reserve(size_t machine_memory, size_t memory_limit) {
+    auto outside_limit = machine_memory - std::min(machine_memory, memory_limit);
+    auto cma = cma_memory();
+    return cma - std::min(cma, outside_limit);
+}
+
+size_t calculate_memory(const configuration& c, size_t available_memory, size_t cma = 0, float panic_factor = 1) {
     auto kernel_reservation = kernel_memory_reservation();
     if (kernel_reservation >= 200'000'000) {
         // The standard setting is sqrt(mem)*128. This is 128MB at 1TB RAM. With 64kB pages and transparent hugepages,
@@ -247,11 +298,25 @@ size_t calculate_memory(const configuration& c, size_t available_memory, float p
         seastar_logger.warn("Kernel memory reservation (/proc/sys/vm/min_free_kbytes) unexpectedly high ({}), check your configuration", kernel_reservation);
     }
     available_memory -= kernel_reservation;
+    // With an explicit --memory the reserve only guards against asking for
+    // more than the machine has, so do not let CMA make that check stricter.
+    if (c.total_memory) {
+        cma = 0;
+    }
     size_t default_reserve_memory = std::max<size_t>(1536 * 1024 * 1024, 0.07 * available_memory) * panic_factor;
-    auto reserve = c.reserve_memory.value_or(default_reserve_memory);
     auto reserve_additional = c.reserve_additional_memory_per_shard * c.cpus;
-    reserve += reserve_additional;
     size_t min_memory = 500'000'000;
+    if (!c.reserve_memory) {
+        // Do not let CMA alone push us into the low memory fallback below.
+        auto needed = default_reserve_memory + reserve_additional + min_memory;
+        cma = std::min(cma, available_memory - std::min(available_memory, needed));
+        if (cma) {
+            seastar_logger.info("Reserving {} more memory for the kernel: its CMA memory cannot hold its own allocations", cma);
+        }
+        default_reserve_memory += cma;
+    }
+    auto reserve = c.reserve_memory.value_or(default_reserve_memory);
+    reserve += reserve_additional;
     if (available_memory >= reserve + min_memory) {
         available_memory -= reserve;
     } else {
@@ -641,8 +706,9 @@ resources allocate(configuration& c) {
         }
     }
 
-    size_t mem = calculate_memory(c, std::min(available_memory,
-                                              cgroup::memory_limit()));
+    auto memory_limit = cgroup::memory_limit();
+    size_t mem = calculate_memory(c, std::min(available_memory, memory_limit),
+                                  cma_reserve(get_machine_memory_from_sysconf(), memory_limit));
     seastar::memory::internal::global_setup(procs);
     auto mem_per_proc = seastar::memory::internal::per_shard_memory(mem, procs);
 
@@ -801,8 +867,10 @@ static resources allocate_without_topology(configuration& c) {
     if (!c.overcommit && procs > c.cpu_set.size()) {
         throw std::runtime_error(format("insufficient processing units: needed {} available {}", procs, c.cpu_set.size()));
     }
-    auto available_memory = std::min<size_t>(get_machine_memory_from_sysconf(), cgroup::memory_limit());
-    auto mem = calculate_memory(c, available_memory);
+    auto machine_memory = get_machine_memory_from_sysconf();
+    auto memory_limit = cgroup::memory_limit();
+    auto available_memory = std::min<size_t>(machine_memory, memory_limit);
+    auto mem = calculate_memory(c, available_memory, cma_reserve(machine_memory, memory_limit));
     ret.cpus.reserve(procs);
     seastar::memory::internal::global_setup(procs);
     auto mem_per_proc = seastar::memory::internal::per_shard_memory(mem, procs);
