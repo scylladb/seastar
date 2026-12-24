@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <list>
 #include <random>
 #include <variant>
 #include <coroutine>
@@ -42,6 +43,9 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/condition-variable.hh>
+#include <seastar/core/timer.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/core/byteorder.hh>
 #include <seastar/net/posix-stack.hh>
 #include <seastar/net/net.hh>
@@ -591,14 +595,29 @@ local_proxy_data(const pollable_fd& pfd) {
     return header;
 }
 
+// Reads exactly len bytes, which may arrive in several segments; returns
+// false if the connection ends before.
+static
+future<bool>
+read_exactly(pollable_fd& fd, char* buf, size_t len) {
+    while (len > 0) {
+        auto n = co_await fd.read_some(buf, len);
+        if (n == 0) {
+            co_return false;
+        }
+        buf += n;
+        len -= n;
+    }
+    co_return true;
+}
+
 // Parses proxy protocol v2 header; returns std::nullopt if no valid header is found.
 static
 future<std::optional<proxy_data>>
 read_proxy_data(pollable_fd& fd) {
     constexpr size_t pp2_header_len = 16;
     char header_buf[pp2_header_len];
-    auto n_read = co_await fd.read_some(header_buf, pp2_header_len);
-    if (n_read < pp2_header_len) {
+    if (!co_await read_exactly(fd, header_buf, pp2_header_len)) {
         co_return std::nullopt;
     }
     static const char pp2_signature[12] = {
@@ -619,8 +638,7 @@ read_proxy_data(pollable_fd& fd) {
         buffer = heap_buffer.get();
     }
 
-    auto xlen = co_await fd.read_some(buffer, len);
-    if (xlen < len) {
+    if (!co_await read_exactly(fd, buffer, len)) {
         co_return std::nullopt;
     }
 
@@ -700,57 +718,239 @@ make_maybe_proxied_connected_socket_impl(
     }
 }
 
+static
+void
+shutdown_connection(pollable_fd& fd) noexcept {
+    try {
+        fd.shutdown(SHUT_RDWR);
+    } catch (...) {
+        // The connection is dropped anyway.
+    }
+}
+
+// accept() returns a proxy-protocol connection only once it has read its
+// header, which holds the addresses to return. This reads the headers in the
+// background, one fiber per connection, so that a connection whose header is
+// slow to arrive delays only itself and not the connections accepted after it.
+// Once a header is read, the connection goes to its shard at once, so that it
+// does not wait for another accept() on this shard.
+class posix_server_socket_impl::proxy_protocol_acceptor
+        : public enable_lw_shared_from_this<proxy_protocol_acceptor> {
+    struct pending_header {
+        pollable_fd fd;
+        timer<> deadline;
+        bool timed_out = false;
+        pending_header(pollable_fd f, std::chrono::milliseconds timeout)
+                : fd(std::move(f))
+                , deadline([this] {
+                    timed_out = true;
+                    // Ends the read of the header.
+                    shutdown_connection(fd);
+                }) {
+            deadline.arm(timeout);
+        }
+        // The deadline refers to this.
+        pending_header(pending_header&&) = delete;
+    };
+
+    // Valid until abort(), which its destructor calls.
+    posix_server_socket_impl& _owner;
+    pollable_fd _lfd;
+    const std::chrono::milliseconds _timeout;
+    // Limits the connections taken from the listening socket but not yet
+    // returned by accept(), as the listen backlog limits them before.
+    const size_t _max_connections;
+    // Connections whose header is being read.
+    std::list<pending_header> _pending;
+    // Connections of this shard whose header was read, to be returned by accept().
+    circular_buffer<accept_result> _ready;
+    // Set while an accept() of the listening socket runs in the background.
+    bool _accepting = false;
+    // Its result, if it completed while accept() was not waiting for it.
+    std::optional<future<std::tuple<pollable_fd, socket_address>>> _accepted;
+    bool _aborted = false;
+    // Signaled when _ready or _accepted gets an entry, when a pending header
+    // is done, and on abort.
+    condition_variable _changed;
+
+    future<> accept_in_background() {
+        auto self = shared_from_this();
+        _accepting = true;
+        auto f = co_await coroutine::as_future(futurize_invoke([this] { return _lfd.accept(); }));
+        _accepting = false;
+        if (_aborted) {
+            f.ignore_ready_future();
+            co_return;
+        }
+        _accepted.emplace(std::move(f));
+        _changed.signal();
+    }
+
+    // Never fails: a connection whose header cannot be read is dropped.
+    future<> read_header(std::list<pending_header>::iterator it) {
+        auto self = shared_from_this();
+        std::optional<proxy_data> data;
+        try {
+            data = co_await read_proxy_data(it->fd);
+        } catch (...) {
+            // An error of this connection alone, such as a reset by the peer.
+        }
+        auto fd = std::move(it->fd);
+        bool drop = !data || it->timed_out || _aborted;
+        _pending.erase(it);
+        if (!drop) {
+            try {
+                auto sa = data->remote_address;
+                if (auto ar = _owner.distribute(std::move(fd), sa, std::move(data))) {
+                    _ready.push_back(std::move(*ar));
+                }
+            } catch (...) {
+                // Dropped.
+            }
+        }
+        _changed.signal();
+    }
+
+    void start_reading_header(pollable_fd fd) {
+        auto it = _pending.emplace(_pending.end(), std::move(fd), _timeout);
+        try {
+            // Keeps this alive until it ends; abort() ends it early.
+            (void)read_header(it);
+        } catch (...) {
+            _pending.erase(it);
+            throw;
+        }
+    }
+
+public:
+    proxy_protocol_acceptor(posix_server_socket_impl& owner, pollable_fd lfd, std::chrono::milliseconds timeout, size_t max_connections)
+        : _owner(owner), _lfd(std::move(lfd)), _timeout(timeout), _max_connections(max_connections) {}
+
+    future<accept_result> accept() {
+        while (true) { // exited via co_return or an exception
+            if (_aborted) {
+                throw std::system_error(ECONNABORTED, std::system_category());
+            }
+            if (!_ready.empty()) {
+                auto ar = std::move(_ready.front());
+                _ready.pop_front();
+                co_return ar;
+            }
+            if (_accepted) {
+                auto f = std::move(*_accepted);
+                _accepted.reset();
+                // An error of the listening socket fails accept(), as without
+                // the proxy protocol.
+                auto fd = std::get<pollable_fd>(co_await std::move(f));
+                start_reading_header(std::move(fd));
+                continue;
+            }
+            if (!_accepting && _pending.size() < _max_connections) {
+                // Keeps this alive until it ends; abort() ends it early.
+                (void)accept_in_background();
+            }
+            co_await _changed.wait();
+        }
+    }
+
+    // Drops the connections not yet returned by accept(), and stops listening.
+    void abort() noexcept {
+        if (std::exchange(_aborted, true)) {
+            return;
+        }
+        try {
+            _lfd.shutdown(SHUT_RD, pollable_fd::shutdown_kernel_only::no);
+        } catch (...) {
+            // Closed anyway when the background work is done.
+        }
+        for (auto& p : _pending) {
+            shutdown_connection(p.fd);
+        }
+        _ready.clear();
+        if (_accepted) {
+            _accepted->ignore_ready_future();
+            _accepted.reset();
+        }
+        _changed.signal();
+    }
+};
+
+posix_server_socket_impl::posix_server_socket_impl(int protocol, socket_address sa, pollable_fd lfd, const listen_options& opts,
+        std::pmr::polymorphic_allocator<char>* allocator)
+    : _sa(sa)
+    , _protocol(protocol)
+    , _lfd(std::move(lfd))
+    , _lba(opts.lba)
+    , _fixed_cpu(opts.fixed_cpu)
+    , _proxy_protocol(opts.proxy_protocol
+            ? make_lw_shared<proxy_protocol_acceptor>(*this, _lfd, opts.proxy_protocol_header_timeout, size_t(std::max(opts.listen_backlog, 1)))
+            : nullptr)
+    , _allocator(allocator)
+{}
+
+posix_server_socket_impl::~posix_server_socket_impl() {
+    if (_proxy_protocol) {
+        // The background work holds the connections, and the listening
+        // socket, until it ends.
+        _proxy_protocol->abort();
+    }
+}
+
+std::optional<accept_result>
+posix_server_socket_impl::distribute(pollable_fd fd, socket_address sa, std::optional<proxy_data> addr_data_opt) {
+    auto cth = conntrack::handle();
+    switch(_lba) {
+    case server_socket::load_balancing_algorithm::connection_distribution:
+        cth = _conntrack.get_handle();
+        break;
+    case server_socket::load_balancing_algorithm::port:
+        cth = _conntrack.get_handle(get_port_or_counter(sa) % this_smp_shard_count());
+        break;
+    case server_socket::load_balancing_algorithm::fixed:
+        cth = _conntrack.get_handle(_fixed_cpu);
+        break;
+    default: abort();
+    }
+
+    auto cpu = cth.cpu();
+    if (cpu == this_shard_id()) {
+        auto csi = make_maybe_proxied_connected_socket_impl(
+            sa.family(),
+            _protocol,
+            std::move(fd),
+            std::move(cth),
+            std::move(addr_data_opt),
+            _allocator);
+        return accept_result{connected_socket(std::move(csi)), sa};
+    }
+    // Reading the proxy-protocol header may have left the socket in the poll set of this shard.
+    // FIXME: future is discarded
+    (void)smp::submit_to(cpu, [protocol = _protocol, ssa = _sa, fd = fd.detach_file_desc(), sa, cth = std::move(cth), addr_data_opt = std::move(addr_data_opt), allocator = _allocator] () mutable {
+        posix_ap_server_socket_impl::move_connected_socket(protocol, ssa, pollable_fd(std::move(fd)), sa, std::move(cth), std::move(addr_data_opt), allocator);
+    });
+    return std::nullopt;
+}
+
 future<accept_result>
 posix_server_socket_impl::accept() {
+    if (_proxy_protocol) {
+        co_return co_await _proxy_protocol->accept();
+    }
     while (true) { // exited via co_return
         auto [fd, sa] = co_await _lfd.accept();
-
-        std::optional<proxy_data> addr_data_opt;
-        if (_proxy_protocol) {
-            addr_data_opt = co_await read_proxy_data(fd);
-            if (!addr_data_opt) {
-                continue; // drop the connection
-            }
-            sa = addr_data_opt->remote_address;
+        if (auto ar = distribute(std::move(fd), sa, std::nullopt)) {
+            co_return std::move(*ar);
         }
-
-        auto cth = conntrack::handle();
-        switch(_lba) {
-        case server_socket::load_balancing_algorithm::connection_distribution:
-            cth = _conntrack.get_handle();
-            break;
-        case server_socket::load_balancing_algorithm::port:
-            cth = _conntrack.get_handle(get_port_or_counter(sa) % this_smp_shard_count());
-            break;
-        case server_socket::load_balancing_algorithm::fixed:
-            cth = _conntrack.get_handle(_fixed_cpu);
-            break;
-        default: abort();
-        }
-
-        auto cpu = cth.cpu();
-        if (cpu == this_shard_id()) {
-            auto csi = make_maybe_proxied_connected_socket_impl(
-                sa.family(),
-                _protocol,
-                std::move(fd),
-                std::move(cth),
-                std::move(addr_data_opt),
-                _allocator);
-            co_return accept_result{connected_socket(std::move(csi)), sa};
-        } else {
-            // Reading the proxy-protocol header may have left the socket in the poll set of this shard.
-            // FIXME: future is discarded
-            (void)smp::submit_to(cpu, [protocol = _protocol, ssa = _sa, fd = fd.detach_file_desc(), sa, cth = std::move(cth), addr_data_opt = std::move(addr_data_opt), allocator = _allocator] () mutable {
-                posix_ap_server_socket_impl::move_connected_socket(protocol, ssa, pollable_fd(std::move(fd)), sa, std::move(cth), std::move(addr_data_opt), allocator);
-            });
-        }
-    };
+    }
 }
 
 void
 posix_server_socket_impl::abort_accept() {
-    _lfd.shutdown(SHUT_RD, pollable_fd::shutdown_kernel_only::no);
+    if (_proxy_protocol) {
+        _proxy_protocol->abort();
+    } else {
+        _lfd.shutdown(SHUT_RD, pollable_fd::shutdown_kernel_only::no);
+    }
 }
 
 socket_address posix_server_socket_impl::local_address() const {
@@ -924,13 +1124,13 @@ posix_network_stack::listen(socket_address sa, listen_options opt) {
         sa = inet_address(inet_address::family::INET);
     }
     if (sa.is_af_unix()) {
-        return server_socket(std::make_unique<posix_server_socket_impl>(0, sa, internal::posix_listen(sa, opt), opt.lba, opt.fixed_cpu, opt.proxy_protocol, _allocator));
+        return server_socket(std::make_unique<posix_server_socket_impl>(0, sa, internal::posix_listen(sa, opt), opt, _allocator));
     }
     auto protocol = static_cast<int>(opt.proto);
     return _reuseport ?
         server_socket(std::make_unique<posix_reuseport_server_socket_impl>(protocol, sa, internal::posix_listen(sa, opt), _allocator))
         :
-        server_socket(std::make_unique<posix_server_socket_impl>(protocol, sa, internal::posix_listen(sa, opt), opt.lba, opt.fixed_cpu, opt.proxy_protocol, _allocator));
+        server_socket(std::make_unique<posix_server_socket_impl>(protocol, sa, internal::posix_listen(sa, opt), opt, _allocator));
 }
 
 ::seastar::socket posix_network_stack::socket() {
