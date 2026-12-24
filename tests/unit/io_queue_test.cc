@@ -105,8 +105,8 @@ struct io_queue_for_tests {
         }
     }
 
-    future<size_t> queue_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept {
-        return queue.queue_request(sg, dnl, std::move(req), intent, std::move(iovs));
+    future<size_t> queue_request(scheduling_group sg, internal::io_direction_and_length dnl, internal::io_request req, io_intent* intent) noexcept {
+        return queue.queue_request(sg, dnl, std::move(req), intent);
     }
 
     size_t max_request_length(int dnl_idx) const noexcept {
@@ -136,7 +136,7 @@ SEASTAR_THREAD_TEST_CASE(test_basic_flow) {
     fake_file file;
 
     auto val = std::make_unique<int>(42);
-    auto f = tio.queue_request(get_default_pc(), internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(0, val.get()), nullptr, {})
+    auto f = tio.queue_request(get_default_pc(), internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(0, val.get()), nullptr)
     .then([&file] (size_t len) {
         BOOST_REQUIRE(file.data[0] == 42);
     });
@@ -162,7 +162,7 @@ static void do_test_large_request_flow(part_flaw flaw) {
 
     std::vector<::iovec> vecs;
     auto f = tio.queue_request(get_default_pc(), internal::io_direction_and_length(internal::io_direction_and_length::write_idx, limits.max_write * 3),
-                    file.make_writev_req(0, values, 3, limits.max_write, vecs), nullptr, std::move(vecs))
+                    file.make_writev_req(0, values, 3, limits.max_write, vecs), nullptr)
     .then([&file, &values, &limits, flaw] (size_t len) {
         size_t expected = limits.max_write;
 
@@ -290,7 +290,7 @@ SEASTAR_THREAD_TEST_CASE(test_io_cancellation) {
 
     auto queue_legacy_request = [&] (io_queue_for_tests& q, scheduling_group sg) {
         auto buf = std::make_unique<int>(val);
-        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), nullptr, {})
+        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), nullptr)
             .then([&file, idx, val, buf = std::move(buf)] (size_t len) {
                 BOOST_REQUIRE(file.data[idx] == val);
                 return make_ready_future<>();
@@ -302,7 +302,7 @@ SEASTAR_THREAD_TEST_CASE(test_io_cancellation) {
 
     auto queue_live_request = [&] (io_queue_for_tests& q, scheduling_group sg) {
         auto buf = std::make_unique<int>(val);
-        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), &live, {})
+        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), &live)
             .then([&file, idx, val, buf = std::move(buf)] (size_t len) {
                 BOOST_REQUIRE(file.data[idx] == val);
                 return make_ready_future<>();
@@ -314,7 +314,7 @@ SEASTAR_THREAD_TEST_CASE(test_io_cancellation) {
 
     auto queue_dead_request = [&] (io_queue_for_tests& q, scheduling_group sg) {
         auto buf = std::make_unique<int>(val);
-        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), &dead, {})
+        auto f = q.queue_request(sg, internal::io_direction_and_length(internal::io_direction_and_length::write_idx, 0), file.make_write_req(idx, buf.get()), &dead)
             .then_wrapped([buf = std::move(buf)] (auto&& f) {
                 try {
                     f.get();
@@ -374,14 +374,15 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
         BOOST_REQUIRE_EQUAL(sub_op.size, size);
         BOOST_REQUIRE_EQUAL(sub_op.addr, reinterpret_cast<void*>(mem));
         BOOST_REQUIRE_EQUAL(sub_op.nowait_works, op.nowait_works);
-        BOOST_REQUIRE_EQUAL(parts[idx].iovecs.size(), 0);
         BOOST_REQUIRE_EQUAL(parts[idx].size, sub_op.size);
     };
 
     // No split
     {
         internal::io_request req = internal::io_request::make_read(5, 13, reinterpret_cast<void*>(0x420), 17, true);
-        auto parts = req.split(21);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(21, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 1);
         ensure(parts, req, 0, 13, 17, 0x420);
     }
@@ -389,7 +390,9 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
     // Without tail
     {
         internal::io_request req = internal::io_request::make_read(7, 24, reinterpret_cast<void*>(0x4321), 24, true);
-        auto parts = req.split(12);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(12, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 2);
         ensure(parts, req, 0, 24,      12, 0x4321);
         ensure(parts, req, 1, 24 + 12, 12, 0x4321 + 12);
@@ -398,7 +401,9 @@ SEASTAR_TEST_CASE(test_request_buffer_split) {
     // With tail
     {
         internal::io_request req = internal::io_request::make_read(9, 42, reinterpret_cast<void*>(0x1234), 33, true);
-        auto parts = req.split(13);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(13, iovecs);
+        BOOST_REQUIRE(iovecs.empty());
         BOOST_REQUIRE_EQUAL(parts.size(), 3);
         ensure(parts, req, 0, 42,      13, 0x1234);
         ensure(parts, req, 1, 42 + 13, 13, 0x1234 + 13);
@@ -420,6 +425,12 @@ static void show_request(const internal::io_request& req, void* buf_off, std::st
     }
 }
 
+// The iovecs a (vectored) request or part points at
+static std::span<const ::iovec> request_iovecs(const internal::io_request& req) {
+    const auto& op = req.as<internal::io_request::operation::readv>();
+    return std::span<const ::iovec>(op.iovec, op.iov_len);
+}
+
 static void show_request_parts(const std::vector<internal::io_request::part>& parts, void* buf_off) {
     if (!seastar_logger.is_enabled(log_level::trace)) {
         return;
@@ -427,11 +438,7 @@ static void show_request_parts(const std::vector<internal::io_request::part>& pa
 
     seastar_logger.trace("{} parts", parts.size());
     for (const auto& p : parts) {
-        seastar_logger.trace("  size={} iovecs={}", p.size, p.iovecs.size());
-        seastar_logger.trace("  {} iovecs on part:", p.iovecs.size());
-        for (const auto& iov : p.iovecs) {
-            seastar_logger.trace("    base={} len={}", reinterpret_cast<uintptr_t>(iov.iov_base) - reinterpret_cast<uintptr_t>(buf_off), iov.iov_len);
-        }
+        seastar_logger.trace("  size={}", p.size);
         show_request(p.req, buf_off, "  ");
     }
 }
@@ -443,7 +450,7 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         memset(large_buffer, 0, sizeof(large_buffer));
     };
 
-    auto bump_buffer = [] (const std::vector<::iovec>& vecs) {
+    auto bump_buffer = [] (std::span<const ::iovec> vecs) {
         for (auto&& v : vecs) {
             for (unsigned i = 0; i < v.iov_len; i++) {
                 (reinterpret_cast<char*>(v.iov_base))[i]++;
@@ -476,14 +483,8 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         const auto& sub_op = parts[idx].req.as<internal::io_request::operation::writev>();
         BOOST_REQUIRE_EQUAL(sub_op.fd, op.fd);
         BOOST_REQUIRE_EQUAL(sub_op.pos, pos);
-        BOOST_REQUIRE_EQUAL(sub_op.iov_len, parts[idx].iovecs.size());
         BOOST_REQUIRE_EQUAL(sub_op.nowait_works, op.nowait_works);
-        BOOST_REQUIRE_EQUAL(parts[idx].size, internal::iovec_len(parts[idx].iovecs));
-
-        for (unsigned iov = 0; iov < parts[idx].iovecs.size(); iov++) {
-            BOOST_REQUIRE_EQUAL(sub_op.iovec[iov].iov_base, parts[idx].iovecs[iov].iov_base);
-            BOOST_REQUIRE_EQUAL(sub_op.iovec[iov].iov_len, parts[idx].iovecs[iov].iov_len);
-        }
+        BOOST_REQUIRE_EQUAL(parts[idx].size, internal::iovec_len(request_iovecs(parts[idx].req)));
     };
 
     std::default_random_engine& reng = testing::local_random_engine;
@@ -521,9 +522,19 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
         size_t max_len = dice(reng) * 3;
         unsigned nr_parts = (total + max_len - 1) / max_len;
         seastar_logger.debug("Split {} into {}-bytes ({} parts)", total, max_len, nr_parts);
-        auto parts = req.split(max_len);
+        std::vector<::iovec> iovecs;
+        auto parts = req.split(max_len, iovecs);
         show_request_parts(parts, large_buffer);
         BOOST_REQUIRE_EQUAL(parts.size(), nr_parts);
+        // Every part points into the shared array, and the array has no
+        // entries beyond what the parts cover
+        size_t nr_part_iovecs = 0;
+        for (const auto& p : parts) {
+            auto piov = request_iovecs(p.req);
+            BOOST_REQUIRE(piov.data() >= iovecs.data() && piov.data() + piov.size() <= iovecs.data() + iovecs.size());
+            nr_part_iovecs += piov.size();
+        }
+        BOOST_REQUIRE_EQUAL(nr_part_iovecs, iovecs.size());
 
         size_t parts_total = 0;
         for (unsigned p = 0; p < nr_parts; p++) {
@@ -532,7 +543,7 @@ SEASTAR_TEST_CASE(test_request_iovec_split) {
                 BOOST_REQUIRE_EQUAL(parts[p].size, max_len);
             }
             parts_total += parts[p].size;
-            bump_buffer(parts[p].iovecs);
+            bump_buffer(request_iovecs(parts[p].req));
         }
         BOOST_REQUIRE_EQUAL(parts_total, total);
         check_buffer(total, 2);
@@ -635,7 +646,7 @@ SEASTAR_THREAD_TEST_CASE(test_destroy_priority_class_with_requests) {
     auto fx = tio.queue_request(sg,
         internal::io_direction_and_length(internal::io_direction_and_length::read_idx, 0),
         internal::io_request::make_write(0, 0, nullptr, 1, false),
-        nullptr, {});
+        nullptr);
 
     // Push this request through to make io-queue instantiate the priority class
     tio.queue.poll_io_queue();
@@ -747,7 +758,7 @@ static future<bandwidth_measurement> run_and_check_bandwidth(io_queue_for_tests&
             return tio.queue_request(sg,
                 internal::io_direction_and_length(direction, req_size),
                 internal::io_request::make_write(0, 0, nullptr, req_size, false),
-                nullptr, {}).then([&nr_requests] (auto size) {
+                nullptr).then([&nr_requests] (auto size) {
                     nr_requests++;
                     return make_ready_future<>();
                 });
@@ -978,7 +989,7 @@ SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_1_idle) {
         return tio.queue_request(sg_idle,
             internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
             internal::io_request::make_write(0, 0, nullptr, req_size, false),
-            nullptr, {}).discard_result();
+            nullptr).discard_result();
     }).get();
     auto m = f.get();
 
@@ -1129,7 +1140,7 @@ SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_other_shard_leaves) {
         return shard0.queue_request(sg_hi,
             internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
             internal::io_request::make_write(0, 0, nullptr, req_size, false),
-            nullptr, {}).then([&] (auto) {
+            nullptr).then([&] (auto) {
                 return seastar::sleep(hi_period);
             });
     });
@@ -1194,7 +1205,7 @@ SEASTAR_THREAD_TEST_CASE(test_read_only_class_does_not_reserve_writes) {
             return shard0.queue_request(sg_rd,
                 internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
                 internal::io_request::make_write(0, 0, nullptr, req_size, false),
-                nullptr, {}).then([&rd_nr_requests] (auto) {
+                nullptr).then([&rd_nr_requests] (auto) {
                     rd_nr_requests++;
                     return make_ready_future<>();
                 });
@@ -1257,7 +1268,7 @@ SEASTAR_THREAD_TEST_CASE(test_low_share_class_takes_what_quiet_group_leaves) {
         return shard0.queue_request(sg_hi,
             internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
             internal::io_request::make_write(0, 0, nullptr, req_size, false),
-            nullptr, {}).then([&] (auto) {
+            nullptr).then([&] (auto) {
                 return seastar::sleep(hi_period);
             });
     });
@@ -1308,7 +1319,7 @@ SEASTAR_THREAD_TEST_CASE(test_idle_class_does_not_waste_tokens) {
             return tio.queue_request(sg_a,
                 internal::io_direction_and_length(internal::io_direction_and_length::read_idx, req_size),
                 internal::io_request::make_write(0, 0, nullptr, req_size, false),
-                nullptr, {}).then([&a_nr_requests] (auto) {
+                nullptr).then([&a_nr_requests] (auto) {
                     a_nr_requests++;
                     return make_ready_future<>();
                 });

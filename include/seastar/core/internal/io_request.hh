@@ -143,7 +143,7 @@ public:
 
     // No copy of iov is made: the returned request points at iov's data(), whose lifetime must extend
     // until the request is complete.
-    static io_request make_readv(int fd, uint64_t pos, std::vector<iovec>& iov, bool nowait_works) {
+    static io_request make_readv(int fd, uint64_t pos, std::span<iovec> iov, bool nowait_works) {
         io_request req;
         req._readv = {
           .op = operation::readv,
@@ -390,7 +390,10 @@ public:
     }
 
     struct part;
-    std::vector<part> split(size_t max_length);
+    // Cuts the request into parts of at most max_length bytes each.  The
+    // parts of a vectored request point into iovecs, which the caller
+    // provides and keeps alive for as long as the parts are in use
+    std::vector<part> split(size_t max_length, std::vector<::iovec>& iovecs);
 
 private:
     io_request sub_req_buffer(size_t pos, size_t len) const {
@@ -411,7 +414,7 @@ private:
     }
     std::vector<part> split_buffer(size_t max_length);
 
-    io_request sub_req_iovec(size_t pos, std::vector<iovec>& iov) const {
+    io_request sub_req_iovec(size_t pos, std::span<iovec> iov) const {
         io_request sub_req;
         // readv_op and writev_op share the same layout, so we don't handle
         // them separately
@@ -427,13 +430,12 @@ private:
         };
         return sub_req;
     }
-    std::vector<part> split_iovec(size_t max_length);
+    std::vector<part> split_iovec(size_t max_length, std::vector<::iovec>& iovecs);
 };
 
 struct io_request::part {
     io_request req;
     size_t size;
-    std::vector<::iovec> iovecs;
 };
 
 // Helper pair of IO direction and length

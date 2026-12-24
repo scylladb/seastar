@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 #include <sys/uio.h>
 
@@ -47,6 +48,15 @@ std::optional<size_t> query_statx_mem_align(int fd);
 }
 
 enum class nowait_mode { yes, no, read_only };
+
+// The iovec array a vectored DMA request takes: since API level 11 a span
+// over memory the caller keeps alive until the request resolves, before that
+// a vector handed over to the file for the request's lifetime
+#if SEASTAR_API_LEVEL >= 11
+using dma_iovecs = std::span<iovec>;
+#else
+using dma_iovecs = std::vector<iovec>;
+#endif
 
 template <typename FileImpl>
 class posix_file_handle_impl : public seastar::file_handle_impl {
@@ -125,9 +135,9 @@ public:
     virtual list_directory_generator_type experimental_list_directory() override;
 
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override = 0;
-    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override = 0;
+    virtual future<size_t> read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override = 0;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override = 0;
-    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override = 0;
+    virtual future<size_t> write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override = 0;
     virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) noexcept final override;
 
     open_flags flags() const {
@@ -169,9 +179,16 @@ private:
     }
 protected:
     future<size_t> do_write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept;
-    future<size_t> do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
     future<size_t> do_read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept;
+    // The iov array stays the caller's and must outlive the request.  It
+    // must have at most IOV_MAX entries adding up to an aligned length
+    future<size_t> do_write_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
+    future<size_t> do_read_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept;
+#if SEASTAR_API_LEVEL < 11
+    // Trim the vector to fit and keep it alive for the request's lifetime
+    future<size_t> do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
     future<size_t> do_read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept;
+#endif
     template <typename FileImpl>
     std::unique_ptr<seastar::file_handle_impl> do_dup();
 };
@@ -184,9 +201,9 @@ public:
             uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync)
         : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync) {}
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual std::unique_ptr<seastar::file_handle_impl> dup() override;
 };
 
@@ -276,9 +293,9 @@ public:
     ~append_challenged_posix_file_impl() override;
 
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual std::unique_ptr<seastar::file_handle_impl> dup() override;
 
     future<> flush() noexcept override;
@@ -310,9 +327,9 @@ public:
     future<uint64_t> size() noexcept override;
     virtual future<> allocate(uint64_t position, uint64_t length) noexcept override;
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override;
-    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
+    virtual future<size_t> write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept override;
     virtual std::unique_ptr<seastar::file_handle_impl> dup() override;
 };
 

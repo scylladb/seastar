@@ -34,6 +34,7 @@
 #include <sys/uio.h>
 #include <seastar/util/assert.hh>
 #include <seastar/util/integrated-length.hh>
+#include <seastar/util/internal/iovec_utils.hh>
 
 #include <seastar/core/file.hh>
 #include <seastar/core/align.hh>
@@ -496,18 +497,16 @@ class io_desc_read_write final : public io_completion {
     const io_direction_and_length _dnl;
     const io_queue::capacity_t _fq_capacity;
     promise<size_t> _pr;
-    iovec_keeper _iovs;
     uint64_t _dispatched_polls;
 
 public:
-    io_desc_read_write(io_queue& ioq, io_queue::priority_class_data& pc, stream_id stream, io_direction_and_length dnl, io_queue::capacity_t cap, iovec_keeper iovs)
+    io_desc_read_write(io_queue& ioq, io_queue::priority_class_data& pc, stream_id stream, io_direction_and_length dnl, io_queue::capacity_t cap)
         : _ioq(ioq)
         , _pclass(pc)
         , _ts(io_queue::clock_type::now())
         , _stream(stream)
         , _dnl(dnl)
         , _fq_capacity(cap)
-        , _iovs(std::move(iovs))
     {
     }
 
@@ -543,7 +542,7 @@ public:
                        boost::intrusive::cache_last<true>,
                        boost::intrusive::constant_time_size<false>>;
 
-    queued_io_request(internal::io_request req, io_queue& q, io_queue::capacity_t cap, io_queue::priority_class_data& pc, io_direction_and_length dnl, iovec_keeper iovs);
+    queued_io_request(internal::io_request req, io_queue& q, io_queue::capacity_t cap, io_queue::priority_class_data& pc, io_direction_and_length dnl);
 
     queued_io_request(queued_io_request&&) = delete;
 
@@ -927,12 +926,12 @@ void io_desc_read_write::set_exception(std::exception_ptr eptr) noexcept {
     delete this;
 }
 
-queued_io_request::queued_io_request(internal::io_request req, io_queue& q, io_queue::capacity_t cap, io_queue::priority_class_data& pc, io_direction_and_length dnl, iovec_keeper iovs)
+queued_io_request::queued_io_request(internal::io_request req, io_queue& q, io_queue::capacity_t cap, io_queue::priority_class_data& pc, io_direction_and_length dnl)
     : io_request(std::move(req))
     , _ioq(q)
     , _stream(_ioq.request_stream(dnl))
     , _capacity(cap)
-    , _desc(std::make_unique<io_desc_read_write>(_ioq, pc, _stream, dnl, cap, std::move(iovs)))
+    , _desc(std::make_unique<io_desc_read_write>(_ioq, pc, _stream, dnl, cap))
 {
     SEASTAR_IO_TRACE(io_queue_queued, fd(), _desc.get(), dnl.rw_idx(), pc.pc_id(), offset(), dnl.length());
 }
@@ -1034,13 +1033,13 @@ void io_sink::submit(io_completion* desc, io_request req) noexcept {
     }
 }
 
-std::vector<io_request::part> io_request::split(size_t max_length) {
+std::vector<io_request::part> io_request::split(size_t max_length, std::vector<::iovec>& iovecs) {
     auto op = opcode();
     if (op == operation::read || op == operation::write) {
         return split_buffer(max_length);
     }
     if (op == operation::readv || op == operation::writev) {
-        return split_iovec(max_length);
+        return split_iovec(max_length, iovecs);
     }
 
     io_log.error("Invalid operation for split: {}", static_cast<int>(op));
@@ -1058,16 +1057,15 @@ std::vector<io_request::part> io_request::split_buffer(size_t max_length) {
     size_t off = 0;
     do {
         size_t len = std::min(op.size - off, max_length);
-        ret.push_back({ sub_req_buffer(off, len), len, {} });
+        ret.push_back({ sub_req_buffer(off, len), len });
         off += len;
     } while (off < op.size);
 
     return ret;
 }
 
-std::vector<io_request::part> io_request::split_iovec(size_t max_length) {
+std::vector<io_request::part> io_request::split_iovec(size_t max_length, std::vector<::iovec>& iovecs) {
     std::vector<part> parts;
-    std::vector<::iovec> vecs;
     // the layout of _readv and _writev should be identical, otherwise we need to
     // have two different implementations for each of them
     static_assert(std::is_same_v<decltype(_readv), decltype(_writev)>);
@@ -1078,6 +1076,22 @@ std::vector<io_request::part> io_request::split_iovec(size_t max_length) {
     ::iovec* end = cur + op.iov_len;
     size_t remaining = max_length;
 
+    // All parts share the iovecs array.  Each part boundary that falls
+    // inside an iovec splits it in two, so the array needs at most one
+    // extra entry per part.  Reserving them up front means the array
+    // never reallocates below the parts' pointers into it
+    size_t total = iovec_len(op.iovec, op.iov_len);
+    iovecs.reserve(iovecs.size() + op.iov_len + (total + max_length - 1) / max_length);
+    const ::iovec* storage = iovecs.data();
+    // Index of the current part's first entry
+    size_t first = iovecs.size();
+
+    auto make_part = [&] (size_t size) {
+        std::span<::iovec> vecs(iovecs.data() + first, iovecs.size() - first);
+        parts.push_back({ sub_req_iovec(pos, vecs), size });
+        first = iovecs.size();
+    };
+
     while (cur != end) {
         ::iovec iov;
         iov.iov_base = reinterpret_cast<char*>(cur->iov_base) + off;
@@ -1085,7 +1099,7 @@ std::vector<io_request::part> io_request::split_iovec(size_t max_length) {
 
         if (iov.iov_len <= remaining) {
             remaining -= iov.iov_len;
-            vecs.push_back(std::move(iov));
+            iovecs.push_back(iov);
             cur++;
             off = 0;
             continue;
@@ -1094,21 +1108,20 @@ std::vector<io_request::part> io_request::split_iovec(size_t max_length) {
         if (remaining > 0) {
             iov.iov_len = remaining;
             off += remaining;
-            vecs.push_back(std::move(iov));
+            iovecs.push_back(iov);
         }
 
-        auto req = sub_req_iovec(pos, vecs);
-        parts.push_back({ std::move(req), max_length, std::exchange(vecs, {}) });
+        make_part(max_length);
         pos += max_length;
         remaining = max_length;
     }
 
-    if (vecs.size() > 0) {
+    if (iovecs.size() > first) {
         SEASTAR_ASSERT(remaining < max_length);
-        auto req = sub_req_iovec(pos, vecs);
-        parts.push_back({ std::move(req), max_length - remaining, std::move(vecs) });
+        make_part(max_length - remaining);
     }
 
+    SEASTAR_ASSERT(iovecs.data() == storage);
     return parts;
 }
 
@@ -1529,13 +1542,13 @@ std::chrono::duration<double> io_queue::get_io_latency_goal() const noexcept {
     return _group->io_latency_goal();
 }
 
-future<size_t> io_queue::queue_one_request(scheduling_group sg, io_direction_and_length dnl, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept {
-    return futurize_invoke([sg, dnl = std::move(dnl), req = std::move(req), this, intent, iovs = std::move(iovs)] () mutable {
+future<size_t> io_queue::queue_one_request(scheduling_group sg, io_direction_and_length dnl, internal::io_request req, io_intent* intent) noexcept {
+    return futurize_invoke([sg, dnl = std::move(dnl), req = std::move(req), this, intent] () mutable {
         // First time will hit here, and then we create the class. It is important
         // that we create the shared pointer in the same shard it will be used at later.
         auto& pclass = find_or_create_class(sg);
         auto cap = request_capacity(dnl);
-        auto queued_req = std::make_unique<queued_io_request>(std::move(req), *this, cap, pclass, std::move(dnl), std::move(iovs));
+        auto queued_req = std::make_unique<queued_io_request>(std::move(req), *this, cap, pclass, std::move(dnl));
         auto fut = queued_req->get_future();
         if (intent != nullptr) {
             auto& cq = intent->find_or_create_cancellable_queue(_id, internal::scheduling_group_index(sg));
@@ -1550,18 +1563,21 @@ future<size_t> io_queue::queue_one_request(scheduling_group sg, io_direction_and
     });
 }
 
-future<size_t> io_queue::queue_request(scheduling_group sg, io_direction_and_length dnl, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept {
+future<size_t> io_queue::queue_request(scheduling_group sg, io_direction_and_length dnl, internal::io_request req, io_intent* intent) noexcept {
     size_t max_length = _group->_max_request_length[dnl.rw_idx()];
 
     if (__builtin_expect(dnl.length() <= max_length, true)) {
-        return queue_one_request(sg, dnl, std::move(req), intent, std::move(iovs));
+        return queue_one_request(sg, dnl, std::move(req), intent);
     }
 
     std::vector<internal::io_request::part> parts;
+    // The parts of a vectored request point into this array, so it must
+    // live as long as the parts do, i.e. until the continuation below runs
+    std::vector<::iovec> iovecs;
     lw_shared_ptr<std::vector<future<size_t>>> p;
 
     try {
-        parts = req.split(max_length);
+        parts = req.split(max_length, iovecs);
         p = make_lw_shared<std::vector<future<size_t>>>();
         p->reserve(parts.size());
         find_or_create_class(sg).on_split(dnl);
@@ -1573,11 +1589,11 @@ future<size_t> io_queue::queue_request(scheduling_group sg, io_direction_and_len
     // No exceptions from now on. If queue_one_request fails it will resolve
     // into exceptional future which will be picked up by when_all() below
     for (auto&& part : parts) {
-        auto f = queue_one_request(sg, io_direction_and_length(dnl.rw_idx(), part.size), std::move(part.req), intent, std::move(part.iovecs));
+        auto f = queue_one_request(sg, io_direction_and_length(dnl.rw_idx(), part.size), std::move(part.req), intent);
         p->push_back(std::move(f));
     }
 
-    return when_all(p->begin(), p->end()).then([p, max_length] (auto results) {
+    return when_all(p->begin(), p->end()).then([p, max_length, iovecs = std::move(iovecs)] (auto results) {
         bool prev_ok = true;
         size_t total = 0;
         std::exception_ptr ex;
@@ -1609,18 +1625,18 @@ future<size_t> io_queue::queue_request(scheduling_group sg, io_direction_and_len
     });
 }
 
-future<size_t> io_queue::submit_io_read(size_t len, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept {
+future<size_t> io_queue::submit_io_read(size_t len, internal::io_request req, io_intent* intent) noexcept {
     auto& io_stats = reactor::io_stats::local();
     ++io_stats.aio_reads;
     io_stats.aio_read_bytes += len;
-    return queue_request(current_scheduling_group(), io_direction_and_length(io_direction_read, len), std::move(req), intent, std::move(iovs));
+    return queue_request(current_scheduling_group(), io_direction_and_length(io_direction_read, len), std::move(req), intent);
 }
 
-future<size_t> io_queue::submit_io_write(size_t len, internal::io_request req, io_intent* intent, iovec_keeper iovs) noexcept {
+future<size_t> io_queue::submit_io_write(size_t len, internal::io_request req, io_intent* intent) noexcept {
     auto& io_stats = reactor::io_stats::local();
     ++io_stats.aio_writes;
     io_stats.aio_write_bytes += len;
-    return queue_request(current_scheduling_group(), io_direction_and_length(io_direction_write, len), std::move(req), intent, std::move(iovs));
+    return queue_request(current_scheduling_group(), io_direction_and_length(io_direction_write, len), std::move(req), intent);
 }
 
 // This function is called by the shard on every poll.
