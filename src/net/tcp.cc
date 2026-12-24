@@ -36,27 +36,41 @@ void tcp_option::parse(uint8_t* beg1, uint8_t* end1) {
     const char* end = reinterpret_cast<const char*>(end1);
     while (beg < end) {
         auto kind = option_kind(*beg);
+        uint8_t len = 1;  // nop and eol are a single byte
         if (kind != option_kind::nop && kind != option_kind::eol) {
-            // Make sure there is enough room for this option
-            auto len = uint8_t(beg[1]);
-            if (beg + len > end) {
+            // The length byte must be inside the options, and the whole option must fit
+            if (end - beg < 2) {
+                return;
+            }
+            len = uint8_t(beg[1]);
+            if (len < 2 || len > end - beg) {
                 return;
             }
         }
         switch (kind) {
         case option_kind::mss:
+            if (len != uint8_t(option_len::mss)) {
+                return;
+            }
             _mss_received = true;
             _remote_mss = mss::read(beg).mss;
             beg += option_len::mss;
             break;
         case option_kind::win_scale:
+            if (len != uint8_t(option_len::win_scale)) {
+                return;
+            }
             _win_scale_received = true;
-            _remote_win_scale = win_scale::read(beg).shift;
+            // RFC 7323: a larger shift count is treated as 14; it is used to shift the window
+            _remote_win_scale = std::min<uint8_t>(win_scale::read(beg).shift, 14);
             // We can turn on win_scale option, 7 is Linux's default win scale size
             _local_win_scale = 7;
             beg += option_len::win_scale;
             break;
         case option_kind::sack:
+            if (len != uint8_t(option_len::sack)) {
+                return;
+            }
             _sack_received = true;
             beg += option_len::sack;
             break;
@@ -66,13 +80,8 @@ void tcp_option::parse(uint8_t* beg1, uint8_t* end1) {
         case option_kind::eol:
             return;
         default:
-            // Ignore options we do not understand
-            uint8_t len = *(beg + 1);
+            // Ignore options we do not understand; len was checked above, so this always advances
             beg += len;
-            // Prevent infinite loop
-            if (len == 0) {
-                return;
-            }
             break;
         }
     }

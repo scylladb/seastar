@@ -568,6 +568,9 @@ seastar_add_test (scheduling_group_nesting
 seastar_add_test (tcp
   SOURCES tcp_test.cc)
 
+seastar_add_test (tcp_option
+  SOURCES tcp_option_test.cc)
+
 seastar_add_test (timer
   SOURCES timer_test.cc)
 
