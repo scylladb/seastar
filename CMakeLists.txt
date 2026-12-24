@@ -1372,11 +1372,18 @@ if (Seastar_INSTALL OR Seastar_TESTING)
   add_library (seastar_testing
     include/seastar/testing/entry_point.hh
     include/seastar/testing/exchanger.hh
+    include/seastar/testing/macros.hh
+    include/seastar/testing/main.hh
+    include/seastar/testing/on_internal_error.hh
     include/seastar/testing/random.hh
     include/seastar/testing/seastar_test.hh
+    include/seastar/testing/seastar_test_macros.hh
     include/seastar/testing/test_case.hh
+    include/seastar/testing/test_case_macros.hh
+    include/seastar/testing/test_fixture_macros.hh
     include/seastar/testing/test_runner.hh
     include/seastar/testing/thread_test_case.hh
+    include/seastar/testing/thread_test_case_macros.hh
     src/testing/entry_point.cc
     src/testing/random.cc
     src/testing/seastar_test.cc
@@ -1396,9 +1403,25 @@ if (Seastar_INSTALL OR Seastar_TESTING)
       Boost::dynamic_linking
       seastar)
 
+  if (Seastar_MODULE)
+    target_sources (seastar_testing
+      PUBLIC
+        FILE_SET CXX_MODULES
+        TYPE CXX_MODULES
+        FILES
+          src/testing/seastar_testing.cppm)
+    # See the same option on the seastar target.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      target_compile_options (seastar_testing
+        PRIVATE -Wno-error=unused-command-line-argument)
+    endif ()
+  endif ()
+
   add_library(seastar_perf_testing
     src/testing/random.cc
+    include/seastar/testing/linux_perf_event.hh
     include/seastar/testing/perf_tests.hh
+    include/seastar/testing/perf_tests_macros.hh
     tests/perf/perf_tests.cc
     tests/perf/linux_perf_event.cc)
   add_library (Seastar::seastar_perf_testing ALIAS seastar_perf_testing)
@@ -1409,6 +1432,20 @@ if (Seastar_INSTALL OR Seastar_TESTING)
   target_link_libraries (seastar_perf_testing
     PUBLIC
     seastar)
+
+  if (Seastar_MODULE)
+    target_sources (seastar_perf_testing
+      PUBLIC
+        FILE_SET CXX_MODULES
+        TYPE CXX_MODULES
+        FILES
+          src/testing/seastar_perf_testing.cppm)
+    # See the same option on the seastar target.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      target_compile_options (seastar_perf_testing
+        PRIVATE -Wno-error=unused-command-line-argument)
+    endif ()
+  endif ()
 
 endif ()
 
