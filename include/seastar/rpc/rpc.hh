@@ -24,6 +24,7 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <boost/intrusive/list.hpp>
 #include <seastar/core/future.hh>
@@ -266,18 +267,20 @@ protected:
         outgoing_entry(outgoing_entry&&) = delete;
         outgoing_entry(const outgoing_entry&) = delete;
 
-        void uncancellable() {
-            t.cancel();
-            if (pcancel) {
-                pcancel->cancel_send = std::function<void()>();
+        void detach_cancellable() noexcept {
+            if (auto* c = std::exchange(pcancel, nullptr)) {
+                c->cancel_send = {};
+                c->send_back_pointer = nullptr;
             }
         }
 
+        void uncancellable() {
+            t.cancel();
+            detach_cancellable();
+        }
+
         ~outgoing_entry() {
-            if (pcancel) {
-                pcancel->cancel_send = std::function<void()>();
-                pcancel->send_back_pointer = nullptr;
-            }
+            detach_cancellable();
         }
 
         using container_t = bi::list<outgoing_entry, bi::constant_time_size<false>>;
@@ -513,9 +516,9 @@ class client : public rpc::connection, public weakly_referencable<client> {
         virtual void timeout() {}
         virtual void cancel() {}
         virtual ~reply_handler_base() {
-            if (pcancel) {
-                pcancel->cancel_wait = std::function<void()>();
-                pcancel->wait_back_pointer = nullptr;
+            if (auto* c = std::exchange(pcancel, nullptr)) {
+                c->cancel_wait = {};
+                c->wait_back_pointer = nullptr;
             }
         };
     };

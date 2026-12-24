@@ -49,6 +49,7 @@
 #include <seastar/core/reactor.hh>
 
 
+#include <optional>
 #include <span>
 
 using namespace seastar;
@@ -482,6 +483,121 @@ SEASTAR_TEST_CASE(test_rpc_cancel) {
         };
         BOOST_REQUIRE_EQUAL(good, 11);
     });
+}
+
+// Test reproducing issue #3952: Outgoing entry retains a dangling cancellation pointer
+SEASTAR_THREAD_TEST_CASE(test_rpc_cancel_destroy_pending) {
+    static const sstring compressor_name = "TEST_SUSPEND_SEND";
+    struct send_gate {
+        bool armed = false;
+        promise<> entered;
+        promise<> release;
+    };
+    struct suspending_compressor : public rpc::compressor {
+        send_gate* _gate;
+        rpc::lz4_fragmented_compressor _delegate;
+
+        explicit suspending_compressor(send_gate* gate) : _gate(gate) {}
+
+        rpc::snd_buf compress(size_t head_space, rpc::snd_buf data) override {
+            return _delegate.compress(head_space, std::move(data));
+        }
+        rpc::rcv_buf decompress(rpc::rcv_buf data) override {
+            return _delegate.decompress(std::move(data));
+        }
+        future<rpc::snd_buf> compress_async(size_t head_space, rpc::snd_buf data) override {
+            if (_gate && _gate->armed) {
+                _gate->armed = false;
+                _gate->entered.set_value();
+                co_await _gate->release.get_future();
+            }
+            co_return _delegate.compress(head_space, std::move(data));
+        }
+        future<rpc::rcv_buf> decompress_async(rpc::rcv_buf data) override {
+            co_return _delegate.decompress(std::move(data));
+        }
+        sstring name() const override {
+            return compressor_name;
+        }
+    };
+    struct factory : public rpc::compressor::factory {
+        send_gate* _gate;
+
+        explicit factory(send_gate* gate) : _gate(gate) {}
+
+        const sstring& supported() const override {
+            return compressor_name;
+        }
+        std::unique_ptr<rpc::compressor> negotiate(sstring feature, bool is_server) const override {
+            if (feature == supported()) {
+                return std::make_unique<suspending_compressor>(is_server ? nullptr : _gate);
+            }
+            return nullptr;
+        }
+    };
+
+    send_gate gate;
+    factory server_factory{nullptr};
+    factory client_factory{&gate};
+    rpc::server_options so{.compressor_factory = &server_factory};
+    rpc::client_options co{.compressor_factory = &client_factory};
+    rpc_test_config cfg;
+    cfg.server_options = so;
+
+    rpc_test_env<>::do_with_thread(cfg, co, [&] (rpc_test_env<>& env, test_rpc_proto::client& c1) {
+        env.register_handler(1, [] { return make_ready_future<>(); }).get();
+        auto call = env.proto().make_client<void ()>(1);
+
+        // Establish the connection and determine the compressor before testing
+        call(c1).get();
+
+        {
+            promise<> cont;
+            c1.suspend_for_testing(cont);
+
+            std::optional<rpc::cancellable> cancel;
+            cancel.emplace();
+            auto f = call(c1, *cancel);
+
+            // Destroy the cancellable while its send entry is still queued
+            cancel.reset();
+
+            // Reuse the storage for a new cancellable before the stale outgoing entry is destroyed.
+            // Without detaching the entry destructor corrupts the new object
+            cancel.emplace();
+            cancel->cancel_send = [] {};
+
+            cont.set_value();
+            BOOST_REQUIRE_THROW(f.get(), rpc::canceled_error);
+            // Wait for the stale entry's destruction before checking for corruption.
+            call(c1).get();
+            BOOST_REQUIRE(static_cast<bool>(cancel->cancel_send));
+        }
+
+        {
+            auto entered = gate.entered.get_future();
+            std::optional<rpc::cancellable> cancel;
+            cancel.emplace();
+            gate.armed = true;
+            auto f = call(c1, *cancel);
+
+            // Wait until the send has started and is suspended inside compress_async(),
+            // i.e. after outgoing_entry::uncancellable() has been called.
+            entered.get();
+            const bool detached_on_send_start = (cancel->cancel_send == nullptr && cancel->send_back_pointer == nullptr);
+
+            cancel.reset();
+            cancel.emplace();
+            cancel->cancel_send = [] {};
+
+            gate.release.set_value();
+            BOOST_REQUIRE_THROW(f.get(), rpc::canceled_error);
+            // Wait for the stale entry's destruction before checking for corruption.
+            call(c1).get();
+            BOOST_REQUIRE(detached_on_send_start);
+            BOOST_REQUIRE(static_cast<bool>(cancel->cancel_send));
+        }
+    }).get();
 }
 
 SEASTAR_TEST_CASE(test_message_to_big) {
