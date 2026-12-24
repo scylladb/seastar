@@ -231,6 +231,10 @@ rcv_buf lz4_fragmented_compressor::decompress(rcv_buf data) {
     // Prepare source data. Returns pointer to n contiguous bytes of source data.
     // Avoids copy if possible, otherwise uses dst as a temporary storage.
     auto copy_src = [&] (char* dst, size_t n) -> const char* {
+        // n comes from the peer, do not read past the end of the frame
+        if (n > src_left) {
+            throw std::runtime_error("RPC frame LZ4_FRAGMENTED decompression failure (chunk is longer than the frame)");
+        }
         // Fast path, no need to copy anything.
         if (src->size() - src_offset >= n) {
             auto ptr = src->get() + src_offset;
@@ -271,10 +275,14 @@ rcv_buf lz4_fragmented_compressor::decompress(rcv_buf data) {
         if (header & last_chunk_flag) {
             // faster path for small messages: single chunk in a single buffer
             header &= ~last_chunk_flag;
+            // compress() never makes a last chunk larger than chunk_size
+            if (header > chunk_size) {
+                throw std::runtime_error("RPC frame LZ4_FRAGMENTED decompression failure (short, chunk is too large)");
+            }
             src_offset += chunk_header_size;
             src_left -= chunk_header_size;
             auto dst = temporary_buffer<char>(header);
-            if (LZ4_decompress_safe_continue(stream.get(), src->get() + src_offset, dst.get_write(), src_left, header) < 0) {
+            if (LZ4_decompress_safe_continue(stream.get(), src->get() + src_offset, dst.get_write(), src_left, header) != int(header)) {
                 throw std::runtime_error("RPC frame LZ4_FRAGMENTED decompression failure (short)");
             }
             return rcv_buf(std::move(dst));
@@ -317,12 +325,16 @@ rcv_buf lz4_fragmented_compressor::decompress(rcv_buf data) {
     uint32_t header_value = read_header();
     while (!(header_value & last_chunk_flag)) {
         total_size += chunk_size;
+        // check before growing chunk_buffer, which keeps its size for the life of the thread
+        if (header_value > src_left) {
+            throw std::runtime_error("RPC frame LZ4_FRAGMENTED decompression failure (chunk is longer than the frame)");
+        }
         if (chunk_buffer.size() < header_value) {
             chunk_buffer = temporary_buffer<char>(header_value);
         }
         auto src_ptr = copy_src(chunk_buffer.get_write(), header_value);
         auto dst = get_dest(chunk_size);
-        if (LZ4_decompress_safe_continue(stream.get(), src_ptr, /*dst_buffers.back().get_write()*/dst, header_value, chunk_size) < 0) {
+        if (LZ4_decompress_safe_continue(stream.get(), src_ptr, /*dst_buffers.back().get_write()*/dst, header_value, chunk_size) != int(chunk_size)) {
             throw std::runtime_error(format("RPC frame LZ4_FRAGMENTED decompression failure (long, at {} bytes)", total_size - chunk_size));
         }
         header_value = read_header();
@@ -330,6 +342,10 @@ rcv_buf lz4_fragmented_compressor::decompress(rcv_buf data) {
 
     // Last chunk
     header_value &= ~last_chunk_flag;
+    // The destination is made of 64K buffers and compress() never makes a last chunk larger than chunk_size
+    if (header_value > chunk_size) {
+        throw std::runtime_error("RPC frame LZ4_FRAGMENTED decompression failure (long, last chunk is too large)");
+    }
     total_size += header_value;
     auto dst = get_dest(header_value);
     if (chunk_buffer.size() < src_left) {
@@ -337,7 +353,7 @@ rcv_buf lz4_fragmented_compressor::decompress(rcv_buf data) {
     }
     auto last_chunk_compressed_size = src_left;
     auto src_ptr = copy_src(chunk_buffer.get_write(), src_left);
-    if (LZ4_decompress_safe_continue(stream.get(), src_ptr, /*dst_buffers.back().get_write()*/dst, last_chunk_compressed_size, header_value) < 0) {
+    if (LZ4_decompress_safe_continue(stream.get(), src_ptr, /*dst_buffers.back().get_write()*/dst, last_chunk_compressed_size, header_value) != int(header_value)) {
         throw std::runtime_error(format("RPC frame LZ4_FRAGMENTED decompression failure (long, last frame, at {} bytes)", total_size - header_value));
     }
 
