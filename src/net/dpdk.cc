@@ -41,7 +41,6 @@
 #include <seastar/core/posix.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/net/virtio-interface.hh>
-#include <seastar/core/stream.hh>
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/sstring.hh>
@@ -1379,7 +1378,7 @@ private:
     bool poll_rx_once();
 
     /**
-     * Translates an rte_mbuf's into net::packet and feeds them to _rx_stream.
+     * Translates an rte_mbuf's into net::packet and feeds them to device::l2receive().
      *
      * @param bufs An array of received rte_mbuf's
      * @param count Number of buffers in the bufs[]
