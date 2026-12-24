@@ -29,6 +29,7 @@
 
 
 #include <coroutine>
+#include <cstddef>
 #include <new>
 #include <cstdlib>
 #include <source_location>
@@ -38,6 +39,7 @@
 extern "C" {
 
 void free_sized(void* ptr, size_t size);
+void free_aligned_sized(void* ptr, size_t alignment, size_t size);
 
 }
 
@@ -75,14 +77,46 @@ public:
         memory::scoped_critical_alloc_section _;
         return ::malloc(size);
     }
+    // Under -fcoro-aligned-allocation, clang allocates every frame with this
+    // overload and passes the frame's alignment. Only a frame that needs more
+    // than malloc() guarantees, such as one holding an alignas(64) local, takes
+    // aligned_alloc(), which rounds a small allocation up to a power of two.
+    // The alignment is a constant, so the test folds away.
+    static void* operator new(size_t size, std::align_val_t align) {
+        memory::scoped_critical_alloc_section _;
+        if (!over_aligned(align)) {
+            return ::malloc(size);
+        }
+        return ::aligned_alloc(static_cast<size_t>(align), aligned_frame_size(size, align));
+    }
     static void operator delete(void* ptr) noexcept {
+        ::free(ptr);
+    }
+    static void operator delete(void* ptr, std::align_val_t) noexcept {
         ::free(ptr);
     }
 #ifdef __cpp_sized_deallocation
     static void operator delete(void* ptr, std::size_t sz) noexcept {
         ::free_sized(ptr, sz);
     }
+    static void operator delete(void* ptr, std::size_t sz, std::align_val_t align) noexcept {
+        if (!over_aligned(align)) {
+            ::free_sized(ptr, sz);
+            return;
+        }
+        ::free_aligned_sized(ptr, static_cast<size_t>(align), aligned_frame_size(sz, align));
+    }
 #endif
+private:
+    static constexpr bool over_aligned(std::align_val_t align) noexcept {
+        return static_cast<size_t>(align) > alignof(std::max_align_t);
+    }
+    // aligned_alloc() takes a multiple of the alignment, which a frame's size
+    // need not be.
+    static size_t aligned_frame_size(size_t size, std::align_val_t align) noexcept {
+        auto a = static_cast<size_t>(align);
+        return (size + a - 1) & ~(a - 1);
+    }
 };
 
 template <typename T = void>

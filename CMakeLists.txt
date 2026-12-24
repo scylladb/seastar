@@ -1034,6 +1034,17 @@ if (MaybeUninitialized_FOUND)
       -Wno-maybe-uninitialized)
 endif ()
 
+# Without it, clang allocates a coroutine frame with the promise's plain
+# operator new even when the frame needs more alignment, as it does for an
+# alignas(64) local. It is public so that the coroutines of seastar's users
+# get frames at their alignment too.
+check_cxx_compiler_flag ("-fcoro-aligned-allocation" CoroAlignedAllocation_FOUND)
+if (CoroAlignedAllocation_FOUND)
+  target_compile_options (seastar
+    PUBLIC
+      -fcoro-aligned-allocation)
+endif ()
+
 if (Seastar_SSTRING)
   target_compile_definitions (seastar
     PUBLIC SEASTAR_SSTRING)
