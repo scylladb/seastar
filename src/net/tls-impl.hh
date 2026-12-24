@@ -142,8 +142,12 @@ public:
     virtual void set_x509_key(const blob& cert, const blob& key, x509_crt_format) = 0;
     virtual void set_simple_pkcs12(const blob&, x509_crt_format, const sstring& password) = 0;
     virtual future<> set_system_trust() = 0;
-    virtual void set_dn_verification_callback(dn_callback) = 0;
-    virtual void set_enable_certificate_verification(bool) = 0;
+    void set_dn_verification_callback(dn_callback cb) {
+        _dn_callback = cb ? make_lw_shared<dn_callback>(std::move(cb)) : nullptr;
+    }
+    void set_enable_certificate_verification(bool enable) {
+        _enable_certificate_verification = enable;
+    }
     virtual void set_client_auth(client_auth) = 0;
     virtual void set_session_resume_mode(session_resume_mode, std::span<const uint8_t> key = {}) = 0;
     virtual void set_alpn_protocols(const std::vector<sstring>&) = 0;
@@ -162,6 +166,12 @@ public:
 
     // Flag for lazy system trust loading.
     bool _load_system_trust = false;
+
+    // Set on the credentials object only; credentials_builder has no
+    // equivalent, so rebuild() carries them over to the new impl. The
+    // callback is shared, since sessions on the old impl may still use it.
+    lw_shared_ptr<dn_callback> _dn_callback;
+    bool _enable_certificate_verification = true;
 };
 
 /// Abstract interface for a TLS session.
