@@ -44,7 +44,7 @@ int main(int ac, char** av) {
         ("dev", bpo::value<std::string>(), "e.g. --dev /dev/sdb")
         ;
 
-    return app.run_deprecated(ac, av, [&app] {
+    return app.run(ac, av, [&app] {
         static constexpr auto max = 10000;
         auto&& config = app.configuration();
         auto filepath = config["dev"].as<std::string>();
@@ -63,12 +63,11 @@ int main(int ac, char** av) {
             });
 
             // Wait and exit.
-            (void)ft->sem.wait().then([ft] () mutable {
+            return ft->sem.wait().then([ft] () mutable {
                 return ft->f.flush();
             }).then([ft] () mutable {
                 std::cout << "done\n";
                 delete ft;
-                engine().exit(0);
             });
         });
     });
