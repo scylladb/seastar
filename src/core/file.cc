@@ -263,7 +263,7 @@ future<> posix_file_impl::fdatasync(bool with_aio, int fd, internal::io_sink& si
         co_await std::move(fut);
         co_return;
     }
-    syscall_result<int> sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    syscall_result<int> sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [fd] {
         return wrap_syscall<int>(::fdatasync(fd));
     });
@@ -274,7 +274,7 @@ future<> posix_file_impl::fdatasync(bool with_aio, int fd, internal::io_sink& si
 
 future<struct stat>
 posix_file_impl::stat() noexcept {
-    auto ret = co_await engine()._thread_pool->submit<syscall_result_extra<struct stat>>(
+    auto ret = co_await thread_pool::local().submit<syscall_result_extra<struct stat>>(
             internal::thread_pool_submit_reason::file_operation, [fd = _fd] {
         struct stat st;
         auto ret = ::fstat(fd, &st);
@@ -288,7 +288,7 @@ posix_file_impl::stat() noexcept {
 
 future<struct stat>
 posix_file_impl::statat(std::string_view name, int flags) noexcept {
-    auto ret = co_await engine()._thread_pool->submit<syscall_result_extra<struct stat>>(
+    auto ret = co_await thread_pool::local().submit<syscall_result_extra<struct stat>>(
             internal::thread_pool_submit_reason::file_operation, [fd = _fd, name = sstring(name), flags] {
         struct stat st;
         auto ret = ::fstatat(fd, name.data(), &st, flags);
@@ -302,7 +302,7 @@ posix_file_impl::statat(std::string_view name, int flags) noexcept {
 
 future<>
 posix_file_impl::truncate(uint64_t length) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, length] {
         return wrap_syscall<int>(::ftruncate(_fd, length));
     });
@@ -313,7 +313,7 @@ posix_file_impl::truncate(uint64_t length) noexcept {
 
 future<int>
 posix_file_impl::ioctl(uint64_t cmd, void* argp) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, cmd, argp] () mutable {
         return wrap_syscall<int>(::ioctl(_fd, cmd, argp));
     });
@@ -336,7 +336,7 @@ posix_file_impl::ioctl_short(uint64_t cmd, void* argp) noexcept {
 
 future<int>
 posix_file_impl::fcntl(int op, uintptr_t arg) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, op, arg] () mutable {
         return wrap_syscall<int>(::fcntl(_fd, op, arg));
     });
@@ -359,7 +359,7 @@ posix_file_impl::fcntl_short(int op, uintptr_t arg) noexcept {
 
 future<>
 posix_file_impl::discard(uint64_t offset, uint64_t length) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, offset, length] () mutable {
         return wrap_syscall<int>(::fallocate(_fd, FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,
             offset, length));
@@ -377,7 +377,7 @@ posix_file_impl::allocate(uint64_t position, uint64_t length) noexcept {
     if (!supported) {
         co_return;
     }
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, position, length] () mutable {
         auto ret = ::fallocate(_fd, FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE, position, length);
         if (ret == -1 && errno == EOPNOTSUPP) {
@@ -396,7 +396,7 @@ posix_file_impl::allocate(uint64_t position, uint64_t length) noexcept {
 
 future<file_mapping>
 posix_file_impl::mmap(size_t length, mmap_prot prot, mmap_private priv, size_t offset) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<void*>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<void*>>(
             internal::thread_pool_submit_reason::file_operation, [fd = _fd, length, prot, priv, offset] {
         int flags = bool(priv) ? MAP_PRIVATE : MAP_SHARED;
         return wrap_syscall<void*>(::mmap(nullptr, length, static_cast<int>(prot), flags, fd, offset));
@@ -438,7 +438,7 @@ posix_file_impl::close() noexcept {
     } else {
         closed = std::invoke([fd] () noexcept {
             try {
-                return engine()._thread_pool->submit<syscall_result<int>>(
+                return thread_pool::local().submit<syscall_result<int>>(
                         internal::thread_pool_submit_reason::file_operation, [fd] {
                     return wrap_syscall<int>(::close(fd));
                 });
@@ -459,7 +459,7 @@ posix_file_impl::close() noexcept {
 
 future<uint64_t>
 blockdev_file_impl::size() noexcept {
-    auto ret = co_await engine()._thread_pool->submit<syscall_result_extra<size_t>>(
+    auto ret = co_await thread_pool::local().submit<syscall_result_extra<size_t>>(
             internal::thread_pool_submit_reason::file_operation, [this] {
         uint64_t size;
         int ret = ::ioctl(_fd, BLKGETSIZE64, &size);
@@ -503,7 +503,7 @@ static std::optional<directory_entry_type> dirent_type(const linux_dirent64& de)
 }
 
 future<size_t> posix_file_impl::read_directory(int fd, char* buffer, size_t buffer_size) {
-    syscall_result<long> ret = co_await engine()._thread_pool->submit<syscall_result<long>>(
+    syscall_result<long> ret = co_await thread_pool::local().submit<syscall_result<long>>(
             internal::thread_pool_submit_reason::file_operation, [fd, buffer, buffer_size] () {
         auto ret = ::syscall(__NR_getdents64, fd, reinterpret_cast<linux_dirent64*>(buffer), buffer_size);
         return wrap_syscall(ret);
@@ -780,7 +780,7 @@ blockdev_file_impl::truncate(uint64_t length) noexcept {
 
 future<>
 blockdev_file_impl::discard(uint64_t offset, uint64_t length) noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, offset, length] () mutable {
         uint64_t range[2] { offset, length };
         return wrap_syscall<int>(::ioctl(_fd, BLKDISCARD, &range));
@@ -1186,7 +1186,7 @@ future<> file_mapping::unmap() noexcept {
         co_return;
     }
 
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [addr, length] {
         return wrap_syscall<int>(::munmap(addr, length));
     });
@@ -1196,7 +1196,7 @@ future<> file_mapping::unmap() noexcept {
 }
 
 future<> file_mapping::flush() noexcept {
-    auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+    auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [addr = _addr, length = _length] {
         return wrap_syscall<int>(::msync(addr, length, MS_SYNC));
     });
