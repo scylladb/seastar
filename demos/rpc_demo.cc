@@ -28,6 +28,8 @@
 #include <seastar/rpc/lz4_compressor.hh>
 #include <seastar/util/log.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/core/thread.hh>
+#include "../apps/lib/stop_signal.hh"
 
 using namespace seastar;
 
@@ -117,7 +119,8 @@ int main(int ac, char** av) {
     static logger log("rpc_demo");
     myrpc.set_logger(&log);
 
-    return app.run_deprecated(ac, av, [&] {
+    return app.run(ac, av, [&] {
+        return seastar::async([&] {
         auto&& config = app.configuration();
         uint16_t port = config["port"].as<uint16_t>();
         bool compress = config["compress"].as<bool>();
@@ -242,13 +245,11 @@ int main(int ac, char** av) {
                     fmt::print("test12 completed after {:d} ms (should be ~300)\n", delta.count());
                 });
             });
-            (void)f.finally([] {
+            f.finally([] {
                 return sleep(1s).then([] {
-                    return client->stop().then([] {
-                        return engine().exit(0);
-                    });
+                    return client->stop();
                 });
-            });
+            }).get();
         } else {
             std::cout << "server on port " << port << std::endl;
             myrpc.register_handler(7, [](long a, long b) mutable {
@@ -296,7 +297,11 @@ int main(int ac, char** av) {
                 so.compressor_factory = &mc;
             }
             server = std::make_unique<rpc::protocol<serializer>::server>(myrpc, so, ipv4_addr{port}, limits);
+            seastar_apps_lib::stop_signal stop_signal;
+            stop_signal.wait().get();
         }
+        return 0;
+        });
     });
 
 }
