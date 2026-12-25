@@ -22,12 +22,12 @@
 #include <seastar/core/app-template.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/seastar.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/net/api.hh>
 #include <iostream>
-#include "../apps/lib/stop_signal.hh"
 
 using namespace seastar;
 using namespace net;
@@ -97,14 +97,14 @@ int main(int ac, char ** av) {
     app_template app;
     app.add_options()
         ("server", bpo::value<std::string>(), "Server address")
+        ("duration", bpo::value<unsigned>()->default_value(10), "Time to run for, in seconds")
         ;
     return app.run(ac, av, [&app] {
         return seastar::async([&app] {
-            seastar_apps_lib::stop_signal stop_signal;
             client _client;
             auto&& config = app.configuration();
             _client.start(config["server"].as<std::string>());
-            stop_signal.wait().get();
+            sleep(std::chrono::seconds(config["duration"].as<unsigned>())).get();
             _client.stop().get();
         });
     });
