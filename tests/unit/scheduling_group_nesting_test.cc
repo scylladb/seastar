@@ -146,6 +146,7 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 struct worker {
     std::chrono::microseconds task_time; // for how long a single task spins
     unsigned concurrency; // how many tasks run in the group
+    bool in_thread; // run tasks in seastar threads, not in continuations
 };
 
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
@@ -166,11 +167,25 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
             co_await yield();
         } while (keep_going);
     };
+    auto run_and_account_in_thread = [&keep_going, &spin_and_account] (seastar::scheduling_group sg, clock::duration& runtime, worker w) {
+        seastar::thread_attributes attr;
+        attr.sched_group = sg;
+        return seastar::async(attr, [&keep_going, &spin_and_account, &runtime, w] {
+            do {
+                spin_and_account(runtime, w);
+                seastar::thread::yield();
+            } while (keep_going);
+        });
+    };
     runtimes.reserve(groups.size());
     for (unsigned i = 0; i < groups.size(); i++) {
         runtimes.push_back(clock::duration::zero());
         for (unsigned t = 0; t < workers[i].concurrency; t++) {
-            f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
+            if (workers[i].in_thread) {
+                f.push_back(run_and_account_in_thread(groups[i], runtimes.back(), workers[i]));
+            } else {
+                f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
+            }
         }
     }
 
@@ -226,6 +241,7 @@ static future<> do_test_fairness(layout& l) {
     };
     std::uniform_int_distribution<unsigned> task_time_dist(0, task_times.size() - 1);
     std::uniform_int_distribution<unsigned> concurrency_dist(1, 4);
+    std::bernoulli_distribution in_thread_dist(0.2);
 
     for (int test = 0; test < 8; test++) {
         fmt::print("=== TEST-{} ===\n", test);
@@ -262,6 +278,7 @@ static future<> do_test_fairness(layout& l) {
             run_workers.push_back(worker {
                 .task_time = task_times[task_time_dist(random_engine)],
                 .concurrency = concurrency_dist(random_engine),
+                .in_thread = in_thread_dist(random_engine),
             });
 
             if (idx < 3) {
@@ -289,7 +306,8 @@ static future<> do_test_fairness(layout& l) {
 
         fmt::print("Shares: {}\n", run_shares);
         for (unsigned i = 0; i < ngroups; i++) {
-            fmt::print("  worker {}: task time {}, {} tasks\n", i, run_workers[i].task_time, run_workers[i].concurrency);
+            fmt::print("  worker {}: task time {}, {} tasks in {}\n", i, run_workers[i].task_time, run_workers[i].concurrency,
+                    run_workers[i].in_thread ? "threads" : "continuations");
         }
         if (sg1_shares != 0) {
             fmt::print("  supergroup 1 shares = {}\n", sg1_shares);
