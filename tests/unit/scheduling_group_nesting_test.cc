@@ -151,7 +151,7 @@ struct worker {
     std::chrono::milliseconds idle = std::chrono::milliseconds(0); // for how long tasks sleep then, zero for always busy
 };
 
-static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
+static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected, float tolerance = 0.07) {
     using clock = std::chrono::steady_clock;
     std::vector<clock::duration> runtimes;
     std::vector<future<>> f;
@@ -231,7 +231,7 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
         auto dev = std::abs(adjusted_runtime(i) - average_adjusted_runtime) / average_adjusted_runtime;
         fmt::print("{}: runtime={} expected={:.2f} adjusted={:.0f}us deviation={:.2f}\n", i,
                 std::chrono::duration_cast<std::chrono::microseconds>(runtimes[i]), expected[i], adjusted_runtime(i), dev);
-        ok &= (dev < 0.07);
+        ok &= (dev < tolerance);
     }
     sample_period = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::duration<double>>(sample_period) * 1.618);
   } while (!ok && (clock::now() <= stop_at));
