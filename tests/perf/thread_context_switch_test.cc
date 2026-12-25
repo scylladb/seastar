@@ -74,7 +74,7 @@ public:
 
 int main(int ac, char** av) {
     static const auto test_time = 5s;
-    return app_template().run_deprecated(ac, av, [] {
+    return app_template().run(ac, av, [] {
         auto dcstp = std::make_unique<sharded<context_switch_tester>>();
         auto& dcst = *dcstp;
         return dcst.start().then([&dcst] {
@@ -89,8 +89,6 @@ int main(int ac, char** av) {
                   double(std::chrono::duration_cast<std::chrono::nanoseconds>(test_time).count()) / switches);
         }).then([&dcst] {
             return dcst.stop();
-        }).then([dcstp = std::move(dcstp)] {
-            engine_exit(0);
-        });
+        }).finally([dcstp = std::move(dcstp)] {});
     });
 }
