@@ -182,9 +182,6 @@ public:
             fmt::print(std::cout, "Total Time(Secs): {}\n", secs);
             fmt::print(std::cout, "Requests/Sec: {}\n",
                 static_cast<double>(_total_pings) / secs);
-            (void)clients.stop().then([] {
-                engine().exit(0);
-            });
         }
     }
 
@@ -205,9 +202,6 @@ public:
             fmt::print(std::cout, "Total Time(Secs): {}\n", secs);
             fmt::print(std::cout, "Bandwidth(Gbits/Sec): {}\n",
                 static_cast<double>((_processed_bytes * 8)) / (1000 * 1000 * 1000) / secs);
-            (void)clients.stop().then([] {
-                engine().exit(0);
-            });
         }
     }
 
@@ -253,7 +247,7 @@ int main(int ac, char ** av) {
         ("proto", bpo::value<std::string>()->default_value("tcp"), "transport protocol tcp|sctp")
         ;
 
-    return app.run_deprecated(ac, av, [&app] {
+    return app.run(ac, av, [&app] {
         auto&& config = app.configuration();
         auto server = config["server"].as<std::string>();
         auto test = config["test"].as<std::string>();
@@ -266,16 +260,20 @@ int main(int ac, char ** av) {
             protocol = transport::SCTP;
         } else {
             fmt::print(std::cerr, "Error: --proto=tcp|sctp\n");
-            return engine().exit(1);
+            return make_ready_future<int>(1);
         }
 
         if (!client::tests.count(test)) {
             fmt::print(std::cerr, "Error: -test=ping | rxrx | txtx\n");
-            return engine().exit(1);
+            return make_ready_future<int>(1);
         }
 
-        (void)clients.start().then([server, test, ncon] () {
+        return clients.start().then([server, test, ncon] () {
             return clients.invoke_on_all(&client::start, ipv4_addr{server}, test, ncon);
+        }).then([] {
+            return clients.stop();
+        }).then([] {
+            return 0;
         });
     });
 }
