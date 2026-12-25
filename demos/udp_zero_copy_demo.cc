@@ -151,11 +151,17 @@ int main(int ac, char ** av) {
             server s;
             auto&& config = app.configuration();
             auto chunk_size = config["chunk-size"].as<int>();
-            auto mem_size = (size_t)config["mem-size"].as<int>() * MB;
+            auto mem_size_mb = config["mem-size"].as<int>();
+            if (mem_size_mb <= 0) {
+                std::cerr << "Error: --mem-size must be positive\n";
+                return 1;
+            }
+            auto mem_size = (size_t)mem_size_mb * MB;
             auto copy = config.count("copy");
             s.start(chunk_size, copy, mem_size);
             stop_signal.wait().get();
             s.stop().get();
+            return 0;
         });
     });
 }
