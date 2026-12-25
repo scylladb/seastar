@@ -37,6 +37,7 @@
 #include <boost/functional/hash.hpp>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/semaphore.hh>
+#include <utility>
 
 namespace seastar {
 
@@ -241,11 +242,23 @@ struct cancellable {
         return *this;
     }
     void cancel() {
-        if (cancel_send) {
-            cancel_send();
+        auto send = std::move(cancel_send);
+        auto wait = std::move(cancel_wait);
+        cancel_send = {};
+        cancel_wait = {};
+
+        if (auto** p = std::exchange(send_back_pointer, nullptr)) {
+            *p = nullptr;
         }
-        if (cancel_wait) {
-            cancel_wait();
+        if (auto** p = std::exchange(wait_back_pointer, nullptr)) {
+            *p = nullptr;
+        }
+
+        if (send) {
+            send();
+        }
+        if (wait) {
+            wait();
         }
     }
     ~cancellable() {
