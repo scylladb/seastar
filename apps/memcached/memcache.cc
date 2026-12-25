@@ -40,14 +40,17 @@
 #include <seastar/core/slab.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/print.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/net/api.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/memory-data-sink.hh>
 #include <seastar/util/assert.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/std-compat.hh>
 #include <seastar/util/log.hh>
 #include "ascii.hh"
 #include "memcached.hh"
+#include "../lib/stop_signal.hh"
 #include <unistd.h>
 
 #define PLATFORM "seastar"
@@ -1486,40 +1489,43 @@ int main(int ac, char** av) {
              "Specify UDP and TCP ports for memcached server to listen on")
         ;
 
-    return app.run_deprecated(ac, av, [&] {
-        internal::at_exit([&] { return tcp_server.stop(); });
-        internal::at_exit([&] { return udp_server.stop(); });
-        internal::at_exit([&] { return cache_peers.stop(); });
-        internal::at_exit([&] { return system_stats.stop(); });
+    return app.run(ac, av, [&] {
+        return seastar::async([&] {
+            seastar_apps_lib::stop_signal stop_signal;
 
-        auto&& config = app.configuration();
-        uint16_t port = config["port"].as<uint16_t>();
-        uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
-        uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
-        return cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).then([&system_stats] {
-            return system_stats.start(memcache::clock_type::now());
-        }).then([&] {
+            auto&& config = app.configuration();
+            uint16_t port = config["port"].as<uint16_t>();
+            uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
+            uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
+
+            cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).get();
+            auto stop_cache_peers = defer([&] () noexcept { cache_peers.stop().get(); });
+
+            system_stats.start(memcache::clock_type::now()).get();
+            auto stop_system_stats = defer([&] () noexcept { system_stats.stop().get(); });
+
             std::cout << PLATFORM << " memcached " << VERSION << "\n";
-            return make_ready_future<>();
-        }).then([&, port] {
-            return tcp_server.start(std::ref(cache), std::ref(system_stats), port);
-        }).then([&tcp_server] {
-            return tcp_server.invoke_on_all(&memcache::tcp_server::start);
-        }).then([&, port] {
+
+            tcp_server.start(std::ref(cache), std::ref(system_stats), port).get();
+            auto stop_tcp_server = defer([&] () noexcept { tcp_server.stop().get(); });
+            tcp_server.invoke_on_all(&memcache::tcp_server::start).get();
+
             if (engine().net().has_per_core_namespace()) {
-                return udp_server.start(std::ref(cache), std::ref(system_stats), port);
+                udp_server.start(std::ref(cache), std::ref(system_stats), port).get();
             } else {
-                return udp_server.start_single(std::ref(cache), std::ref(system_stats), port);
+                udp_server.start_single(std::ref(cache), std::ref(system_stats), port).get();
             }
-        }).then([&] {
-            return udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
-                    (size_t)config["max-datagram-size"].as<int>());
-        }).then([&] {
-            return udp_server.invoke_on_all(&memcache::udp_server::start);
-        }).then([&stats, start_stats = config.count("stats")] {
-            if (start_stats) {
+            auto stop_udp_server = defer([&] () noexcept { udp_server.stop().get(); });
+            udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
+                    (size_t)config["max-datagram-size"].as<int>()).get();
+            udp_server.invoke_on_all(&memcache::udp_server::start).get();
+
+            if (config.count("stats")) {
                 stats.start();
             }
+
+            stop_signal.wait().get();
+            return 0;
         });
     });
 }
