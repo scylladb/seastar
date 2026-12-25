@@ -525,7 +525,7 @@ seastar_add_test (slab
   KIND BOOST
   SOURCES slab_test.cc)
 
-seastar_add_app_test (smp
+seastar_add_test (smp
   SOURCES smp_test.cc)
 
 seastar_add_test (app-template
