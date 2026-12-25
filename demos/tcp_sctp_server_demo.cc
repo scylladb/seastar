@@ -26,6 +26,7 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/core/print.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/util/closeable.hh>
 #include <memory>
 #include <vector>
@@ -122,7 +123,9 @@ public:
             , _read_buf(_fd.input())
             , _write_buf(_fd.output()) {}
         future<> process() {
-             return read();
+             return read().finally([this] {
+                 return when_all(_write_buf.close(), _read_buf.close());
+             });
         }
         future<> read() {
             if (_read_buf.eof()) {
@@ -172,11 +175,7 @@ public:
             });
         }
         future<> tx_test() {
-            return do_write(tx_msg_nr).then([this] {
-                return _write_buf.close();
-            }).then([] {
-                return make_ready_future<>();
-            });
+            return do_write(tx_msg_nr);
         }
         future<> do_read() {
             return repeat([this] {
