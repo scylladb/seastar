@@ -21,12 +21,14 @@
 
 #include <seastar/core/seastar.hh>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
 #include <seastar/util/assert.hh>
+#include <seastar/util/log.hh>
 #include <random>
 #include <iomanip>
 #include <iostream>
@@ -57,6 +59,8 @@ private:
     std::mt19937 _rnd;
     std::random_device _randem_dev;
     std::uniform_int_distribution<size_t> _chunk_distribution;
+    future<> _task = make_ready_future<>();
+    bool _stopping = false;
 private:
     char* next_chunk() {
         return _mem + _chunk_distribution(_rnd);
@@ -100,7 +104,7 @@ public:
         SEASTAR_ASSERT(3 * _chunk_size <= _packet_size);
 
         // Run sender in background.
-        (void)keep_doing([this] {
+        _task = keep_doing([this] {
             return _chan.receive().then([this] (datagram dgram) {
                 auto chunk = next_chunk();
                 std::vector<temporary_buffer<char>> bufs;
@@ -115,7 +119,20 @@ public:
                 }
                 return send(dgram.get_src(), std::move(bufs));
             });
+        }).handle_exception([this] (std::exception_ptr ep) {
+            // receive() and send() fail when the channel is shut down, that's how the loop stops
+            if (!_stopping) {
+                std::cerr << fmt::format("Server loop failed: {}\n", seastar::formattable(ep));
+            }
         });
+    }
+
+    future<> stop() {
+        _stopping = true;
+        _stats_timer.cancel();
+        _chan.shutdown_input();
+        _chan.shutdown_output();
+        return std::move(_task);
     }
 };
 
@@ -138,6 +155,7 @@ int main(int ac, char ** av) {
             auto copy = config.count("copy");
             s.start(chunk_size, copy, mem_size);
             stop_signal.wait().get();
+            s.stop().get();
         });
     });
 }
