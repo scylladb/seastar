@@ -94,14 +94,14 @@ public:
 namespace bpo = boost::program_options;
 
 int main(int ac, char ** av) {
-    client _client;
     app_template app;
     app.add_options()
         ("server", bpo::value<std::string>(), "Server address")
         ;
-    return app.run(ac, av, [&_client, &app] {
-        return seastar::async([&_client, &app] {
+    return app.run(ac, av, [&app] {
+        return seastar::async([&app] {
             seastar_apps_lib::stop_signal stop_signal;
+            client _client;
             auto&& config = app.configuration();
             _client.start(config["server"].as<std::string>());
             stop_signal.wait().get();
