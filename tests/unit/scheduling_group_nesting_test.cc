@@ -143,30 +143,31 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 #ifndef SEASTAR_SHUFFLE_TASK_QUEUE
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<float> expected) {
     using clock = std::chrono::steady_clock;
-    std::vector<uint64_t> counts;
+    std::vector<clock::duration> runtimes;
     std::vector<future<>> f;
     bool keep_going = true;
 
-    auto run_and_count = [&keep_going] (uint64_t& c) -> future<> {
+    auto run_and_account = [&keep_going] (clock::duration& runtime) -> future<> {
         do {
-            auto stop = clock::now() + std::chrono::microseconds(10);
+            auto start = clock::now();
+            auto stop = start + std::chrono::microseconds(10);
             while (clock::now() < stop) ;
-            c++;
+            runtime += clock::now() - start;
             co_await yield();
         } while (keep_going);
     };
-    counts.reserve(groups.size());
+    runtimes.reserve(groups.size());
     f.reserve(groups.size());
     for (auto& g : groups) {
-        counts.push_back(0);
-        f.push_back(with_scheduling_group(g, [&c = counts.back(), &run_and_count] { return run_and_count(c); }));
+        runtimes.push_back(clock::duration::zero());
+        f.push_back(with_scheduling_group(g, [&r = runtimes.back(), &run_and_account] { return run_and_account(r); }));
     }
 
     auto warmup = std::chrono::milliseconds(20);
     fmt::print("Warmup for {}\n", warmup);
     co_await seastar::sleep(warmup);
-    for (auto& c : counts) {
-        c = 0;
+    for (auto& r : runtimes) {
+        r = clock::duration::zero();
     }
 
     auto sample_period = std::chrono::milliseconds(100);
@@ -177,17 +178,21 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
     fmt::print("Do counting for {}\n", sample_period);
     co_await seastar::sleep(sample_period);
 
-    uint64_t average_adjusted_count = 0;
+    auto adjusted_runtime = [&] (unsigned i) {
+        return std::chrono::duration<double, std::micro>(runtimes[i]).count() / expected[i];
+    };
+    double average_adjusted_runtime = 0;
     for (unsigned i = 0; i < groups.size(); i++) {
-        average_adjusted_count += counts[i] / expected[i];
+        average_adjusted_runtime += adjusted_runtime(i);
     }
-    average_adjusted_count /= groups.size();
+    average_adjusted_runtime /= groups.size();
 
     ok = true;
     fmt::print("--------8<--------\n");
     for (unsigned i = 0; i < groups.size(); i++) {
-        auto dev = float(std::abs(counts[i] / expected[i] - average_adjusted_count)) / average_adjusted_count;
-        fmt::print("{}: count={} expected={:.2f} adjusted={} deviation={:.2f}\n", i, counts[i], expected[i], int(float(counts[i]) / expected[i]), dev);
+        auto dev = std::abs(adjusted_runtime(i) - average_adjusted_runtime) / average_adjusted_runtime;
+        fmt::print("{}: runtime={} expected={:.2f} adjusted={:.0f}us deviation={:.2f}\n", i,
+                std::chrono::duration_cast<std::chrono::microseconds>(runtimes[i]), expected[i], adjusted_runtime(i), dev);
         ok &= (dev < 0.07);
     }
     sample_period = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::duration<double>>(sample_period) * 1.618);
