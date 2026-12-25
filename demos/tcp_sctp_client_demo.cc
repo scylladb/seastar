@@ -21,6 +21,8 @@
 
 #include <iostream>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/gate.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/print.hh>
@@ -52,6 +54,7 @@ private:
     lowres_clock::time_point _latest_finished = lowres_clock::time_point::min();
     size_t _processed_bytes;
     unsigned _num_reported;
+    gate _tests;
 public:
     class connection {
         connected_socket _fd;
@@ -66,25 +69,30 @@ public:
             , _write_buf(_fd.output()) {}
 
         future<> do_read() {
-            return _read_buf.read_exactly(rx_msg_size).then([this] (temporary_buffer<char> buf) {
-                _bytes_read += buf.size();
-                if (buf.size() == 0) {
-                    return make_ready_future();
-                } else {
-                    return do_read();
-                }
+            return repeat([this] {
+                return _read_buf.read_exactly(rx_msg_size).then([this] (temporary_buffer<char> buf) {
+                    _bytes_read += buf.size();
+                    if (buf.size() == 0) {
+                        return stop_iteration::yes;
+                    } else {
+                        return stop_iteration::no;
+                    }
+                });
             });
         }
 
         future<> do_write(int end) {
-            if (end == 0) {
-                return make_ready_future();
-            }
-            return _write_buf.write(str_txbuf).then([this] {
-                _bytes_write += tx_msg_size;
-                return _write_buf.flush();
-            }).then([this, end] {
-                return do_write(end - 1);
+            return repeat([this, end] () mutable {
+                if (end == 0) {
+                    return make_ready_future<stop_iteration>(stop_iteration::yes);
+                }
+                end--;
+                return _write_buf.write(str_txbuf).then([this] {
+                    _bytes_write += tx_msg_size;
+                    return _write_buf.flush();
+                }).then([] {
+                    return stop_iteration::no;
+                });
             });
         }
 
@@ -138,7 +146,7 @@ public:
         auto started = lowres_clock::now();
         return conn->ping(_pings_per_connection).then([started] {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::ping_report, started, finished);
+            return clients.invoke_on(0, &client::ping_report, started, finished);
         });
     }
 
@@ -146,7 +154,7 @@ public:
         auto started = lowres_clock::now();
         return conn->rxrx().then([started] (size_t bytes) {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
+            return clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
         });
     }
 
@@ -154,7 +162,7 @@ public:
         auto started = lowres_clock::now();
         return conn->txtx().then([started] (size_t bytes) {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
+            return clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
         });
     }
 
@@ -174,9 +182,6 @@ public:
             fmt::print(std::cout, "Total Time(Secs): {}\n", secs);
             fmt::print(std::cout, "Requests/Sec: {}\n",
                 static_cast<double>(_total_pings) / secs);
-            (void)clients.stop().then([] {
-                engine().exit(0);
-            });
         }
     }
 
@@ -197,9 +202,6 @@ public:
             fmt::print(std::cout, "Total Time(Secs): {}\n", secs);
             fmt::print(std::cout, "Bandwidth(Gbits/Sec): {}\n",
                 static_cast<double>((_processed_bytes * 8)) / (1000 * 1000 * 1000) / secs);
-            (void)clients.stop().then([] {
-                engine().exit(0);
-            });
         }
     }
 
@@ -213,7 +215,7 @@ public:
             socket_address local = socket_address(::sockaddr_in{AF_INET, INADDR_ANY, {0}});
             (void)connect(make_ipv4_address(server_addr), local, protocol).then([this, test] (connected_socket fd) {
                 auto conn = new connection(std::move(fd));
-                (void)(this->*tests.at(test))(conn).then_wrapped([conn] (auto&& f) {
+                return (this->*tests.at(test))(conn).then_wrapped([conn] (auto&& f) {
                     delete conn;
                     try {
                         f.get();
@@ -221,12 +223,13 @@ public:
                         fmt::print(std::cerr, "request error: {}\n", ex.what());
                     }
                 });
-            });
+            }).finally([holder = _tests.hold()] {});
         }
         return make_ready_future();
     }
+    // Waits for the tests started on this shard to finish and report
     future<> stop() {
-        return make_ready_future();
+        return _tests.close();
     }
 
     typedef future<> (client::*test_fn)(connection *conn);
@@ -244,7 +247,7 @@ int main(int ac, char ** av) {
         ("proto", bpo::value<std::string>()->default_value("tcp"), "transport protocol tcp|sctp")
         ;
 
-    return app.run_deprecated(ac, av, [&app] {
+    return app.run(ac, av, [&app] {
         auto&& config = app.configuration();
         auto server = config["server"].as<std::string>();
         auto test = config["test"].as<std::string>();
@@ -257,16 +260,20 @@ int main(int ac, char ** av) {
             protocol = transport::SCTP;
         } else {
             fmt::print(std::cerr, "Error: --proto=tcp|sctp\n");
-            return engine().exit(1);
+            return make_ready_future<int>(1);
         }
 
         if (!client::tests.count(test)) {
             fmt::print(std::cerr, "Error: -test=ping | rxrx | txtx\n");
-            return engine().exit(1);
+            return make_ready_future<int>(1);
         }
 
-        (void)clients.start().then([server, test, ncon] () {
+        return clients.start().then([server, test, ncon] () {
             return clients.invoke_on_all(&client::start, ipv4_addr{server}, test, ncon);
+        }).then([] {
+            return clients.stop();
+        }).then([] {
+            return 0;
         });
     });
 }
