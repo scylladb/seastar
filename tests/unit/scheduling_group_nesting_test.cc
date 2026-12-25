@@ -243,7 +243,7 @@ static future<> do_test_fairness(layout& l) {
     std::uniform_int_distribution<unsigned> concurrency_dist(1, 4);
     std::bernoulli_distribution in_thread_dist(0.2);
 
-    for (int test = 0; test < 8; test++) {
+    for (int test = 0; test < 32; test++) {
         fmt::print("=== TEST-{} ===\n", test);
         unsigned ngroups = ng_dist(random_engine);
 
