@@ -22,6 +22,7 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/core/app-template.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
@@ -29,6 +30,7 @@
 #include <random>
 #include <iomanip>
 #include <iostream>
+#include "../apps/lib/stop_signal.hh"
 
 using namespace seastar;
 using namespace net;
@@ -127,11 +129,15 @@ int main(int ac, char ** av) {
              "Memory pool size in MiB")
         ("copy", "Copy data rather than send via zero-copy")
         ;
-    return app.run_deprecated(ac, av, [&app, &s] {
-        auto&& config = app.configuration();
-        auto chunk_size = config["chunk-size"].as<int>();
-        auto mem_size = (size_t)config["mem-size"].as<int>() * MB;
-        auto copy = config.count("copy");
-        s.start(chunk_size, copy, mem_size);
+    return app.run(ac, av, [&app, &s] {
+        return seastar::async([&app, &s] {
+            seastar_apps_lib::stop_signal stop_signal;
+            auto&& config = app.configuration();
+            auto chunk_size = config["chunk-size"].as<int>();
+            auto mem_size = (size_t)config["mem-size"].as<int>() * MB;
+            auto copy = config.count("copy");
+            s.start(chunk_size, copy, mem_size);
+            stop_signal.wait().get();
+        });
     });
 }
