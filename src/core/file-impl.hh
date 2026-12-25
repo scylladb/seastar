@@ -39,6 +39,21 @@ namespace internal {
 struct fs_info;
 class io_sink;
 
+struct alignments {
+    unsigned memory;
+    unsigned disk_read;
+    unsigned disk_write;
+    unsigned disk_overwrite;
+
+    // The kernel/FS ABIs that produce these values (BLKSSZGET, XFS_IOC_DIOINFO,
+    // statx dio_*_align, posix_memalign) all guarantee power-of-two alignments,
+    // and seastar's own I/O paths consume them via `x & (align - 1)` masking
+    // (e.g. computing the unaligned prefix of a read offset), which would
+    // silently produce wrong offsets for a non-power-of-two value.
+    // Returns *this for convenience.
+    const alignments& validated() const;
+};
+
 // Query DIO memory alignment using statx (kernel 6.1+). Returns the memory
 // buffer alignment required for direct I/O on the file, or std::nullopt if
 // the kernel or the filesystem doesn't report STATX_DIOALIGN.

@@ -76,26 +76,13 @@ namespace seastar {
 
 namespace internal {
 
-struct alignments {
-    unsigned memory;
-    unsigned disk_read;
-    unsigned disk_write;
-    unsigned disk_overwrite;
-
-    // The kernel/FS ABIs that produce these values (BLKSSZGET, XFS_IOC_DIOINFO,
-    // statx dio_*_align, posix_memalign) all guarantee power-of-two alignments,
-    // and seastar's own I/O paths consume them via `x & (align - 1)` masking
-    // (e.g. computing the unaligned prefix of a read offset), which would
-    // silently produce wrong offsets for a non-power-of-two value.
-    // Returns *this for convenience.
-    const alignments& validated() const {
-        SEASTAR_ASSERT(std::has_single_bit(memory));
-        SEASTAR_ASSERT(std::has_single_bit(disk_read));
-        SEASTAR_ASSERT(std::has_single_bit(disk_write));
-        SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
-        return *this;
-    }
-};
+const alignments& alignments::validated() const {
+    SEASTAR_ASSERT(std::has_single_bit(memory));
+    SEASTAR_ASSERT(std::has_single_bit(disk_read));
+    SEASTAR_ASSERT(std::has_single_bit(disk_write));
+    SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
+    return *this;
+}
 
 // Minimum memory alignment required by posix_memalign
 // Must be power of 2 and multiple of sizeof(void*) (8 bytes on 64-bit, 4 on 32-bit)
