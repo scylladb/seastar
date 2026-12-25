@@ -22,6 +22,7 @@
 #include <fmt/core.h>
 #include <fmt/ranges.h>
 #include <fmt/chrono.h>
+#include <array>
 #include <vector>
 #include <chrono>
 
@@ -141,56 +142,99 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 }
 
 #ifndef SEASTAR_SHUFFLE_TASK_QUEUE
-static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<float> expected) {
-    std::vector<uint64_t> counts;
+// Describes how a scheduling group loads the CPU
+struct worker {
+    std::chrono::microseconds task_time; // for how long a single task spins
+    unsigned concurrency; // how many tasks run in the group
+    bool in_thread; // run tasks in seastar threads, not in continuations
+    std::chrono::milliseconds busy = std::chrono::milliseconds(0); // for how long tasks keep running before going idle
+    std::chrono::milliseconds idle = std::chrono::milliseconds(0); // for how long tasks sleep then, zero for always busy
+};
+
+static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected, float tolerance = 0.07) {
+    using clock = std::chrono::steady_clock;
+    std::vector<clock::duration> runtimes;
     std::vector<future<>> f;
     bool keep_going = true;
 
-    auto run_and_count = [&keep_going] (uint64_t& c) -> future<> {
+    auto spin_and_account = [] (clock::duration& runtime, worker w) {
+        auto start = clock::now();
+        auto stop = start + w.task_time;
+        while (clock::now() < stop) ;
+        runtime += clock::now() - start;
+    };
+    auto run_and_account = [&keep_going, &spin_and_account] (clock::duration& runtime, worker w) -> future<> {
+        auto busy_until = clock::now() + w.busy;
         do {
-            auto stop = std::chrono::steady_clock::now() + std::chrono::microseconds(10);
-            while (std::chrono::steady_clock::now() < stop) ;
-            c++;
+            spin_and_account(runtime, w);
             co_await yield();
+            if (w.idle != std::chrono::milliseconds(0) && clock::now() >= busy_until) {
+                co_await seastar::sleep(w.idle);
+                busy_until = clock::now() + w.busy;
+            }
         } while (keep_going);
     };
-    counts.reserve(groups.size());
-    f.reserve(groups.size());
-    for (auto& g : groups) {
-        counts.push_back(0);
-        f.push_back(with_scheduling_group(g, [&c = counts.back(), &run_and_count] { return run_and_count(c); }));
+    auto run_and_account_in_thread = [&keep_going, &spin_and_account] (seastar::scheduling_group sg, clock::duration& runtime, worker w) {
+        seastar::thread_attributes attr;
+        attr.sched_group = sg;
+        return seastar::async(attr, [&keep_going, &spin_and_account, &runtime, w] {
+            auto busy_until = clock::now() + w.busy;
+            do {
+                spin_and_account(runtime, w);
+                seastar::thread::yield();
+                if (w.idle != std::chrono::milliseconds(0) && clock::now() >= busy_until) {
+                    seastar::sleep(w.idle).get();
+                    busy_until = clock::now() + w.busy;
+                }
+            } while (keep_going);
+        });
+    };
+    runtimes.reserve(groups.size());
+    for (unsigned i = 0; i < groups.size(); i++) {
+        runtimes.push_back(clock::duration::zero());
+        for (unsigned t = 0; t < workers[i].concurrency; t++) {
+            if (workers[i].in_thread) {
+                f.push_back(run_and_account_in_thread(groups[i], runtimes.back(), workers[i]));
+            } else {
+                f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
+            }
+        }
     }
 
     auto warmup = std::chrono::milliseconds(20);
     fmt::print("Warmup for {}\n", warmup);
     co_await seastar::sleep(warmup);
-    for (auto& c : counts) {
-        c = 0;
+    for (auto& r : runtimes) {
+        r = clock::duration::zero();
     }
 
     auto sample_period = std::chrono::milliseconds(100);
-    auto stop_at = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    auto stop_at = clock::now() + std::chrono::minutes(2);
     bool ok = true;
 
   do {
     fmt::print("Do counting for {}\n", sample_period);
     co_await seastar::sleep(sample_period);
 
-    uint64_t average_adjusted_count = 0;
+    auto adjusted_runtime = [&] (unsigned i) {
+        return std::chrono::duration<double, std::micro>(runtimes[i]).count() / expected[i];
+    };
+    double average_adjusted_runtime = 0;
     for (unsigned i = 0; i < groups.size(); i++) {
-        average_adjusted_count += counts[i] / expected[i];
+        average_adjusted_runtime += adjusted_runtime(i);
     }
-    average_adjusted_count /= groups.size();
+    average_adjusted_runtime /= groups.size();
 
     ok = true;
     fmt::print("--------8<--------\n");
     for (unsigned i = 0; i < groups.size(); i++) {
-        auto dev = float(std::abs(counts[i] / expected[i] - average_adjusted_count)) / average_adjusted_count;
-        fmt::print("{}: count={} expected={:.2f} adjusted={} deviation={:.2f}\n", i, counts[i], expected[i], int(float(counts[i]) / expected[i]), dev);
-        ok &= (dev < 0.07);
+        auto dev = std::abs(adjusted_runtime(i) - average_adjusted_runtime) / average_adjusted_runtime;
+        fmt::print("{}: runtime={} expected={:.2f} adjusted={:.0f}us deviation={:.2f}\n", i,
+                std::chrono::duration_cast<std::chrono::microseconds>(runtimes[i]), expected[i], adjusted_runtime(i), dev);
+        ok &= (dev < tolerance);
     }
     sample_period = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::duration<double>>(sample_period) * 1.618);
-  } while (!ok && (std::chrono::steady_clock::now() <= stop_at));
+  } while (!ok && (clock::now() <= stop_at));
 
     keep_going = false;
     co_await when_all(f.begin(), f.end());
@@ -201,8 +245,17 @@ static future<> do_test_fairness(layout& l) {
     std::default_random_engine random_engine(testing::local_random_engine());
     std::uniform_int_distribution<unsigned> ng_dist(2, 5);
     std::uniform_int_distribution<unsigned> shares_dist(1, 5);
+    static constexpr std::array<std::chrono::microseconds, 4> task_times = {
+        std::chrono::microseconds(10),
+        std::chrono::microseconds(100),
+        std::chrono::microseconds(400),
+        std::chrono::microseconds(1000),
+    };
+    std::uniform_int_distribution<unsigned> task_time_dist(0, task_times.size() - 1);
+    std::uniform_int_distribution<unsigned> concurrency_dist(1, 4);
+    std::bernoulli_distribution in_thread_dist(0.2);
 
-    for (int test = 0; test < 8; test++) {
+    for (int test = 0; test < 32; test++) {
         fmt::print("=== TEST-{} ===\n", test);
         unsigned ngroups = ng_dist(random_engine);
 
@@ -223,6 +276,8 @@ static future<> do_test_fairness(layout& l) {
 
         std::vector<seastar::scheduling_group> run_groups;
         run_groups.reserve(ngroups);
+        std::vector<worker> run_workers;
+        run_workers.reserve(ngroups);
 
         unsigned root_total_shares = 0;
         for (unsigned i = 0; i < ngroups; i++) {
@@ -232,6 +287,11 @@ static future<> do_test_fairness(layout& l) {
             sg.set_shares(shares * 100);
             run_groups.push_back(sg);
             run_shares.push_back(shares);
+            run_workers.push_back(worker {
+                .task_time = task_times[task_time_dist(random_engine)],
+                .concurrency = concurrency_dist(random_engine),
+                .in_thread = in_thread_dist(random_engine),
+            });
 
             if (idx < 3) {
                 root_total_shares += shares;
@@ -257,6 +317,10 @@ static future<> do_test_fairness(layout& l) {
         }
 
         fmt::print("Shares: {}\n", run_shares);
+        for (unsigned i = 0; i < ngroups; i++) {
+            fmt::print("  worker {}: task time {}, {} tasks in {}\n", i, run_workers[i].task_time, run_workers[i].concurrency,
+                    run_workers[i].in_thread ? "threads" : "continuations");
+        }
         if (sg1_shares != 0) {
             fmt::print("  supergroup 1 shares = {}\n", sg1_shares);
         }
@@ -279,10 +343,102 @@ static future<> do_test_fairness(layout& l) {
             }
         }
 
-        co_await run_busyloops(run_groups, expectations);
+        co_await run_busyloops(run_groups, run_workers, expectations);
+    }
+}
+
+// Expected fraction of the CPU time for each group. A group whose worker goes idle is
+// only active for a part of the time, independently of the others, so the result is the
+// sum over all sets of simultaneously active groups of the probability of the set times
+// the group's share in it.
+static std::vector<float> expected_cpu_time(const std::vector<unsigned>& indices, const std::vector<unsigned>& shares,
+        const std::array<unsigned, 2>& sg_shares, const std::vector<worker>& workers) {
+    unsigned n = indices.size();
+    auto sg_of = [&] (unsigned i) { return indices[i] < 3 ? -1 : indices[i] < 6 ? 0 : 1; };
+    auto duty = [&] (unsigned i) { return float(workers[i].busy.count()) / (workers[i].busy + workers[i].idle).count(); };
+    std::vector<float> ret(n, 0.0);
+    for (unsigned active = 1; active < (1u << n); active++) {
+        float probability = 1.0;
+        unsigned root_total = 0;
+        std::array<unsigned, 2> sg_total = { 0, 0 };
+        for (unsigned i = 0; i < n; i++) {
+            if (!(active & (1u << i))) {
+                probability *= 1.0 - duty(i);
+                continue;
+            }
+            probability *= duty(i);
+            if (auto sg = sg_of(i); sg < 0) {
+                root_total += shares[i];
+            } else {
+                if (sg_total[sg] == 0) {
+                    root_total += sg_shares[sg];
+                }
+                sg_total[sg] += shares[i];
+            }
+        }
+        for (unsigned i = 0; i < n; i++) {
+            if (!(active & (1u << i))) {
+                continue;
+            }
+            if (auto sg = sg_of(i); sg < 0) {
+                ret[i] += probability * shares[i] / root_total;
+            } else {
+                ret[i] += probability * sg_shares[sg] / root_total * shares[i] / sg_total[sg];
+            }
+        }
+    }
+    return ret;
+}
+
+static future<> do_test_fairness_interactive(layout& l) {
+    using namespace std::chrono_literals;
+    struct scenario {
+        std::vector<unsigned> indices; // 0-2 are root groups, 3-5 and 6-8 are in the two supergroups
+        std::vector<unsigned> shares;
+        std::array<unsigned, 2> sg_shares;
+        std::vector<std::chrono::milliseconds> busy;
+        std::vector<std::chrono::milliseconds> idle;
+    };
+    const std::vector<scenario> scenarios = {
+        // an always-busy group and a half-busy one with twice the shares, both at the root
+        { {0, 1},    {1, 2},    {1, 1}, {10ms, 10ms},       {0ms, 10ms} },
+        // an always-busy group and two part-time ones (half and quarter busy), all at the root
+        { {0, 1, 2}, {1, 2, 1}, {1, 1}, {10ms, 10ms, 7ms},  {0ms, 10ms, 21ms} },
+        // an always-busy root group against a supergroup with a half-busy and an always-busy group in it
+        { {0, 3, 4}, {1, 1, 2}, {2, 1}, {10ms, 10ms, 10ms}, {0ms, 10ms, 0ms} },
+        // two half-busy groups in one supergroup against an always-busy group in the other
+        { {3, 4, 6}, {1, 1, 1}, {1, 1}, {10ms, 14ms, 10ms}, {10ms, 14ms, 0ms} },
+    };
+
+    for (unsigned test = 0; test < scenarios.size(); test++) {
+        auto& sc = scenarios[test];
+        fmt::print("=== TEST-{} ===\n", test);
+        std::vector<seastar::scheduling_group> groups;
+        std::vector<worker> workers;
+        for (unsigned i = 0; i < sc.indices.size(); i++) {
+            auto sg = l.groups[sc.indices[i]];
+            sg.set_shares(sc.shares[i] * 100);
+            groups.push_back(sg);
+            workers.push_back(worker {
+                .task_time = std::chrono::microseconds(100),
+                .concurrency = 1,
+                .in_thread = false,
+                .busy = sc.busy[i],
+                .idle = sc.idle[i],
+            });
+            fmt::print("  group {}: shares {}, busy for {}, idle for {}\n", sc.indices[i], sc.shares[i], sc.busy[i], sc.idle[i]);
+        }
+        l.sgroups[0].set_shares(sc.sg_shares[0] * 100);
+        l.sgroups[1].set_shares(sc.sg_shares[1] * 100);
+
+        co_await run_busyloops(groups, workers, expected_cpu_time(sc.indices, sc.shares, sc.sg_shares, workers), 0.25);
     }
 }
 #else
+static future<> do_test_fairness_interactive(layout& l) {
+    fmt::print("Skipping CPU fairness test in debug mode\n");
+    return make_ready_future<>();
+}
 static future<> do_test_fairness(layout& l) {
     fmt::print("Skipping CPU fairness test in debug mode\n");
     return make_ready_future<>();
@@ -292,6 +448,12 @@ static future<> do_test_fairness(layout& l) {
 SEASTAR_TEST_CASE(test_fairness) {
     auto l = co_await layout::create();
     co_await do_test_fairness(l);
+    co_await l.destroy();
+}
+
+SEASTAR_TEST_CASE(test_fairness_interactive) {
+    auto l = co_await layout::create();
+    co_await do_test_fairness_interactive(l);
     co_await l.destroy();
 }
 
