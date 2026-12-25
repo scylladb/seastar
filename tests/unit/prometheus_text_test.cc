@@ -306,25 +306,58 @@ SEASTAR_TEST_CASE(test_basic_summary) {
         R"(# TYPE seastar_group_1_metric_0 summary)" "\n"
         R"(seastar_group_1_metric_0_sum{shard="0"} 6420722)" "\n"
         R"(seastar_group_1_metric_0_count{shard="0"} 53)" "\n"
-        R"(seastar_group_1_metric_0{quantile="2.000000",shard="0"} 3)" "\n"
-        R"(seastar_group_1_metric_0{quantile="4.000000",shard="0"} 6)" "\n"
-        R"(seastar_group_1_metric_0{quantile="8.000000",shard="0"} 8)" "\n"
-        R"(seastar_group_1_metric_0{quantile="16.000000",shard="0"} 11)" "\n"
-        R"(seastar_group_1_metric_0{quantile="32.000000",shard="0"} 14)" "\n"
-        R"(seastar_group_1_metric_0{quantile="64.000000",shard="0"} 16)" "\n"
-        R"(seastar_group_1_metric_0{quantile="128.000000",shard="0"} 19)" "\n"
-        R"(seastar_group_1_metric_0{quantile="256.000000",shard="0"} 22)" "\n"
-        R"(seastar_group_1_metric_0{quantile="512.000000",shard="0"} 24)" "\n"
-        R"(seastar_group_1_metric_0{quantile="1024.000000",shard="0"} 27)" "\n"
-        R"(seastar_group_1_metric_0{quantile="2048.000000",shard="0"} 30)" "\n"
-        R"(seastar_group_1_metric_0{quantile="4096.000000",shard="0"} 32)" "\n"
-        R"(seastar_group_1_metric_0{quantile="8192.000000",shard="0"} 35)" "\n"
-        R"(seastar_group_1_metric_0{quantile="16384.000000",shard="0"} 37)" "\n"
-        R"(seastar_group_1_metric_0{quantile="32768.000000",shard="0"} 40)" "\n"
-        R"(seastar_group_1_metric_0{quantile="65536.000000",shard="0"} 43)" "\n"
-        R"(seastar_group_1_metric_0{quantile="131072.000000",shard="0"} 45)" "\n"
-        R"(seastar_group_1_metric_0{quantile="262144.000000",shard="0"} 48)" "\n"
-        R"(seastar_group_1_metric_0{quantile="1000000.000000",shard="0"} 51)" "\n"
+        R"(seastar_group_1_metric_0{quantile="2",shard="0"} 3)" "\n"
+        R"(seastar_group_1_metric_0{quantile="4",shard="0"} 6)" "\n"
+        R"(seastar_group_1_metric_0{quantile="8",shard="0"} 8)" "\n"
+        R"(seastar_group_1_metric_0{quantile="16",shard="0"} 11)" "\n"
+        R"(seastar_group_1_metric_0{quantile="32",shard="0"} 14)" "\n"
+        R"(seastar_group_1_metric_0{quantile="64",shard="0"} 16)" "\n"
+        R"(seastar_group_1_metric_0{quantile="128",shard="0"} 19)" "\n"
+        R"(seastar_group_1_metric_0{quantile="256",shard="0"} 22)" "\n"
+        R"(seastar_group_1_metric_0{quantile="512",shard="0"} 24)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1024",shard="0"} 27)" "\n"
+        R"(seastar_group_1_metric_0{quantile="2048",shard="0"} 30)" "\n"
+        R"(seastar_group_1_metric_0{quantile="4096",shard="0"} 32)" "\n"
+        R"(seastar_group_1_metric_0{quantile="8192",shard="0"} 35)" "\n"
+        R"(seastar_group_1_metric_0{quantile="16384",shard="0"} 37)" "\n"
+        R"(seastar_group_1_metric_0{quantile="32768",shard="0"} 40)" "\n"
+        R"(seastar_group_1_metric_0{quantile="65536",shard="0"} 43)" "\n"
+        R"(seastar_group_1_metric_0{quantile="131072",shard="0"} 45)" "\n"
+        R"(seastar_group_1_metric_0{quantile="262144",shard="0"} 48)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1000000",shard="0"} 51)" "\n"
+    );
+}
+
+// Six decimal places would give 0.5 and 0.5000001 the same label.
+SEASTAR_TEST_CASE(test_summary_quantile_labels) {
+    test_config cfg{data_type::SUMMARY};
+    cfg.histogram = sm::histogram{
+        .sample_count = 7,
+        .sample_sum = 28,
+        .buckets = {
+            {.count = 1, .upper_bound = 0.0},
+            {.count = 1, .upper_bound = 1e-7},
+            {.count = 4, .upper_bound = 0.5},
+            {.count = 5, .upper_bound = 0.5000001},
+            {.count = 7, .upper_bound = 0.95},
+            {.count = 7, .upper_bound = 0.99},
+            {.count = 7, .upper_bound = 0.9999999},
+            {.count = 7, .upper_bound = 1.0},
+        },
+    };
+    return prometheus_test_fixture::run_metrics_test(cfg, {},
+        R"(# HELP seastar_group_1_metric_0 metric_0)" "\n"
+        R"(# TYPE seastar_group_1_metric_0 summary)" "\n"
+        R"(seastar_group_1_metric_0_sum{shard="0"} 28)" "\n"
+        R"(seastar_group_1_metric_0_count{shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0",shard="0"} 1)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1e-07",shard="0"} 1)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0.5",shard="0"} 4)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0.5000001",shard="0"} 5)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0.95",shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0.99",shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0{quantile="0.9999999",shard="0"} 7)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1",shard="0"} 7)" "\n"
     );
 }
 
@@ -360,7 +393,7 @@ SEASTAR_TEST_CASE(test_summary_sum_precision) {
         R"(# TYPE seastar_group_1_metric_0 summary)" "\n"
         R"(seastar_group_1_metric_0_sum{shard="0"} 123456789.25)" "\n"
         R"(seastar_group_1_metric_0_count{shard="0"} 2)" "\n"
-        R"(seastar_group_1_metric_0{quantile="1.000000",shard="0"} 2)" "\n"
+        R"(seastar_group_1_metric_0{quantile="1",shard="0"} 2)" "\n"
     );
 }
 
