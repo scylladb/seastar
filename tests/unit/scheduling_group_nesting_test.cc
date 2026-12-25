@@ -154,12 +154,15 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
     std::vector<future<>> f;
     bool keep_going = true;
 
-    auto run_and_account = [&keep_going] (clock::duration& runtime, worker w) -> future<> {
+    auto spin_and_account = [] (clock::duration& runtime, worker w) {
+        auto start = clock::now();
+        auto stop = start + w.task_time;
+        while (clock::now() < stop) ;
+        runtime += clock::now() - start;
+    };
+    auto run_and_account = [&keep_going, &spin_and_account] (clock::duration& runtime, worker w) -> future<> {
         do {
-            auto start = clock::now();
-            auto stop = start + w.task_time;
-            while (clock::now() < stop) ;
-            runtime += clock::now() - start;
+            spin_and_account(runtime, w);
             co_await yield();
         } while (keep_going);
     };
