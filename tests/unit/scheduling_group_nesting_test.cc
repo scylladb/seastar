@@ -141,13 +141,17 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 }
 
 #ifndef SEASTAR_SHUFFLE_TASK_QUEUE
-static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<float> expected) {
+// Describes how a scheduling group loads the CPU
+struct worker {
+};
+
+static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
     using clock = std::chrono::steady_clock;
     std::vector<clock::duration> runtimes;
     std::vector<future<>> f;
     bool keep_going = true;
 
-    auto run_and_account = [&keep_going] (clock::duration& runtime) -> future<> {
+    auto run_and_account = [&keep_going] (clock::duration& runtime, worker w) -> future<> {
         do {
             auto start = clock::now();
             auto stop = start + std::chrono::microseconds(10);
@@ -158,9 +162,9 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
     };
     runtimes.reserve(groups.size());
     f.reserve(groups.size());
-    for (auto& g : groups) {
+    for (unsigned i = 0; i < groups.size(); i++) {
         runtimes.push_back(clock::duration::zero());
-        f.push_back(with_scheduling_group(g, [&r = runtimes.back(), &run_and_account] { return run_and_account(r); }));
+        f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
     }
 
     auto warmup = std::chrono::milliseconds(20);
@@ -229,6 +233,8 @@ static future<> do_test_fairness(layout& l) {
 
         std::vector<seastar::scheduling_group> run_groups;
         run_groups.reserve(ngroups);
+        std::vector<worker> run_workers;
+        run_workers.reserve(ngroups);
 
         unsigned root_total_shares = 0;
         for (unsigned i = 0; i < ngroups; i++) {
@@ -238,6 +244,8 @@ static future<> do_test_fairness(layout& l) {
             sg.set_shares(shares * 100);
             run_groups.push_back(sg);
             run_shares.push_back(shares);
+            run_workers.push_back(worker {
+            });
 
             if (idx < 3) {
                 root_total_shares += shares;
@@ -285,7 +293,7 @@ static future<> do_test_fairness(layout& l) {
             }
         }
 
-        co_await run_busyloops(run_groups, expectations);
+        co_await run_busyloops(run_groups, run_workers, expectations);
     }
 }
 #else
