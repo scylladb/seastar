@@ -50,7 +50,7 @@ int main(int ac, char** av) {
                     ;
 
 
-    return app.run_deprecated(ac, av, [&] {
+    return app.run(ac, av, [&] {
         auto&& config = app.configuration();
         uint16_t port = config["port"].as<uint16_t>();
         auto addr = config["address"].as<std::string>();
@@ -128,8 +128,6 @@ int main(int ac, char** av) {
             }).handle_exception([](auto ep) {
                 std::cerr << fmt::format("Error: {}\n", seastar::formattable(ep));
             });
-        }).finally([] {
-            engine().exit(0);
         });
     });
 }
