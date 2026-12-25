@@ -145,6 +145,7 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 // Describes how a scheduling group loads the CPU
 struct worker {
     std::chrono::microseconds task_time; // for how long a single task spins
+    unsigned concurrency; // how many tasks run in the group
 };
 
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
@@ -163,10 +164,11 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
         } while (keep_going);
     };
     runtimes.reserve(groups.size());
-    f.reserve(groups.size());
     for (unsigned i = 0; i < groups.size(); i++) {
         runtimes.push_back(clock::duration::zero());
-        f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
+        for (unsigned t = 0; t < workers[i].concurrency; t++) {
+            f.push_back(with_scheduling_group(groups[i], [&r = runtimes.back(), w = workers[i], &run_and_account] { return run_and_account(r, w); }));
+        }
     }
 
     auto warmup = std::chrono::milliseconds(20);
@@ -220,6 +222,7 @@ static future<> do_test_fairness(layout& l) {
         std::chrono::microseconds(1000),
     };
     std::uniform_int_distribution<unsigned> task_time_dist(0, task_times.size() - 1);
+    std::uniform_int_distribution<unsigned> concurrency_dist(1, 4);
 
     for (int test = 0; test < 8; test++) {
         fmt::print("=== TEST-{} ===\n", test);
@@ -255,6 +258,7 @@ static future<> do_test_fairness(layout& l) {
             run_shares.push_back(shares);
             run_workers.push_back(worker {
                 .task_time = task_times[task_time_dist(random_engine)],
+                .concurrency = concurrency_dist(random_engine),
             });
 
             if (idx < 3) {
@@ -282,7 +286,7 @@ static future<> do_test_fairness(layout& l) {
 
         fmt::print("Shares: {}\n", run_shares);
         for (unsigned i = 0; i < ngroups; i++) {
-            fmt::print("  worker {}: task time {}\n", i, run_workers[i].task_time);
+            fmt::print("  worker {}: task time {}, {} tasks\n", i, run_workers[i].task_time, run_workers[i].concurrency);
         }
         if (sg1_shares != 0) {
             fmt::print("  supergroup 1 shares = {}\n", sg1_shares);
