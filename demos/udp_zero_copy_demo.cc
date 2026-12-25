@@ -103,7 +103,7 @@ public:
                 auto chunk = next_chunk();
                 std::vector<temporary_buffer<char>> bufs;
                 bufs.reserve(3);
-                for (unsigned int i = 0; i < bufs.size(); i++) {
+                for (unsigned int i = 0; i < 3; i++) {
                     if (_copy) {
                         bufs.emplace_back(temporary_buffer<char>(chunk, _chunk_size));
                     } else {
