@@ -1493,36 +1493,36 @@ int main(int ac, char** av) {
         return seastar::async([&] {
             seastar_apps_lib::stop_signal stop_signal;
 
-        auto&& config = app.configuration();
-        uint16_t port = config["port"].as<uint16_t>();
-        uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
-        uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
+            auto&& config = app.configuration();
+            uint16_t port = config["port"].as<uint16_t>();
+            uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
+            uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
 
-        cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).get();
-        auto stop_cache_peers = defer([&] () noexcept { cache_peers.stop().get(); });
+            cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).get();
+            auto stop_cache_peers = defer([&] () noexcept { cache_peers.stop().get(); });
 
-        system_stats.start(memcache::clock_type::now()).get();
-        auto stop_system_stats = defer([&] () noexcept { system_stats.stop().get(); });
+            system_stats.start(memcache::clock_type::now()).get();
+            auto stop_system_stats = defer([&] () noexcept { system_stats.stop().get(); });
 
-        std::cout << PLATFORM << " memcached " << VERSION << "\n";
+            std::cout << PLATFORM << " memcached " << VERSION << "\n";
 
-        tcp_server.start(std::ref(cache), std::ref(system_stats), port).get();
-        auto stop_tcp_server = defer([&] () noexcept { tcp_server.stop().get(); });
-        tcp_server.invoke_on_all(&memcache::tcp_server::start).get();
+            tcp_server.start(std::ref(cache), std::ref(system_stats), port).get();
+            auto stop_tcp_server = defer([&] () noexcept { tcp_server.stop().get(); });
+            tcp_server.invoke_on_all(&memcache::tcp_server::start).get();
 
-        if (engine().net().has_per_core_namespace()) {
-            udp_server.start(std::ref(cache), std::ref(system_stats), port).get();
-        } else {
-            udp_server.start_single(std::ref(cache), std::ref(system_stats), port).get();
-        }
-        auto stop_udp_server = defer([&] () noexcept { udp_server.stop().get(); });
-        udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
-                (size_t)config["max-datagram-size"].as<int>()).get();
-        udp_server.invoke_on_all(&memcache::udp_server::start).get();
+            if (engine().net().has_per_core_namespace()) {
+                udp_server.start(std::ref(cache), std::ref(system_stats), port).get();
+            } else {
+                udp_server.start_single(std::ref(cache), std::ref(system_stats), port).get();
+            }
+            auto stop_udp_server = defer([&] () noexcept { udp_server.stop().get(); });
+            udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
+                    (size_t)config["max-datagram-size"].as<int>()).get();
+            udp_server.invoke_on_all(&memcache::udp_server::start).get();
 
-        if (config.count("stats")) {
-            stats.start();
-        }
+            if (config.count("stats")) {
+                stats.start();
+            }
 
             stop_signal.wait().get();
             return 0;
