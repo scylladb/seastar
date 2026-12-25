@@ -112,8 +112,6 @@ int main(int ac, char** av) {
                     ("compress", bpo::value<bool>()->default_value(false), "Compress RPC traffic");
     std::cout << "start ";
     rpc::protocol<serializer> myrpc(serializer{});
-    static std::unique_ptr<rpc::protocol<serializer>::server> server;
-    static std::unique_ptr<rpc::protocol<serializer>::client> client;
     static double x = 30.0;
 
     static logger log("rpc_demo");
@@ -152,9 +150,9 @@ int main(int ac, char** av) {
                 co.compressor_factory = &mc;
             }
 
-            client = std::make_unique<rpc::protocol<serializer>::client>(myrpc, co, ipv4_addr{config["server"].as<std::string>()});
+            rpc::protocol<serializer>::client client(myrpc, co, ipv4_addr{config["server"].as<std::string>()});
 
-            auto f = test8(*client, 1500ms).then_wrapped([](future<> f) {
+            auto f = test8(client, 1500ms).then_wrapped([](future<> f) {
                 try {
                     f.get();
                     printf("test8 should not get here!\n");
@@ -164,10 +162,10 @@ int main(int ac, char** av) {
             });
             for (auto i = 0; i < 100; i++) {
                 fmt::print("iteration={:d}\n", i);
-                (void)test1(*client, 5).then([] (){ fmt::print("test1 ended\n");});
-                (void)test2(*client, 1, 2).then([] (int r) { fmt::print("test2 got {:d}\n", r); });
-                (void)test3(*client, x).then([](double x) { fmt::print("sin={:f}\n", x); });
-                (void)test4(*client).then_wrapped([](future<> f) {
+                (void)test1(client, 5).then([] (){ fmt::print("test1 ended\n");});
+                (void)test2(client, 1, 2).then([] (int r) { fmt::print("test2 got {:d}\n", r); });
+                (void)test3(client, x).then([](double x) { fmt::print("sin={:f}\n", x); });
+                (void)test4(client).then_wrapped([](future<> f) {
                     try {
                         f.get();
                         fmt::print("test4 your should not see this!\n");
@@ -175,16 +173,16 @@ int main(int ac, char** av) {
                         fmt::print("test4 {}\n", x.what());
                     }
                 });
-                (void)test5(*client).then([] { fmt::print("test5 no wait ended\n"); });
-                (void)test6(*client, 1).then([] { fmt::print("test6 ended\n"); });
-                (void)test7(*client, 5, 6).then([] (long r) { fmt::print("test7 got {:d}\n", r); });
-                (void)test9(*client, 1, 2).then([] (long r) { fmt::print("test9 got {:d}\n", r); });
-                (void)test9_1(*client, 1, 2, 3).then([] (long r) { fmt::print("test9.1 got {:d}\n", r); });
-                (void)test9_2(*client, 1, 2, 3, 4).then([] (long r) { fmt::print("test9.2 got {:d}\n", r); });
-                (void)test10(*client).then([] (long r) { fmt::print("test10 got {:d}\n", r); });
-                (void)test10_1(*client).then([] (rpc::tuple<long, int> r) { fmt::print("test10_1 got {:d} and {:d}\n", std::get<0>(r), std::get<1>(r)); });
-                (void)test11(*client).then([] (rpc::tuple<long, rpc::optional<int> > r) { fmt::print("test11 got {:d} and {:d}\n", std::get<0>(r), bool(std::get<1>(r))); });
-                (void)test_nohandler(*client).then_wrapped([](future<> f) {
+                (void)test5(client).then([] { fmt::print("test5 no wait ended\n"); });
+                (void)test6(client, 1).then([] { fmt::print("test6 ended\n"); });
+                (void)test7(client, 5, 6).then([] (long r) { fmt::print("test7 got {:d}\n", r); });
+                (void)test9(client, 1, 2).then([] (long r) { fmt::print("test9 got {:d}\n", r); });
+                (void)test9_1(client, 1, 2, 3).then([] (long r) { fmt::print("test9.1 got {:d}\n", r); });
+                (void)test9_2(client, 1, 2, 3, 4).then([] (long r) { fmt::print("test9.2 got {:d}\n", r); });
+                (void)test10(client).then([] (long r) { fmt::print("test10 got {:d}\n", r); });
+                (void)test10_1(client).then([] (rpc::tuple<long, int> r) { fmt::print("test10_1 got {:d} and {:d}\n", std::get<0>(r), std::get<1>(r)); });
+                (void)test11(client).then([] (rpc::tuple<long, rpc::optional<int> > r) { fmt::print("test11 got {:d} and {:d}\n", std::get<0>(r), bool(std::get<1>(r))); });
+                (void)test_nohandler(client).then_wrapped([](future<> f) {
                     try {
                         f.get();
                         fmt::print("test_nohandler your should not see this!\n");
@@ -194,9 +192,9 @@ int main(int ac, char** av) {
                         fmt::print("incorrect exception!\n");
                     }
                 });
-                (void)test_nohandler_nowait(*client);
+                (void)test_nohandler_nowait(client);
                 auto c = make_lw_shared<rpc::cancellable>();
-                (void)test13(*client, *c).then_wrapped([](future<> f) {
+                (void)test13(client, *c).then_wrapped([](future<> f) {
                     try {
                         f.get();
                         fmt::print("test13 shold not get here\n");
@@ -207,7 +205,7 @@ int main(int ac, char** av) {
                     }
                 });
                 c->cancel();
-                (void)test13(*client, *c).then_wrapped([](future<> f) {
+                (void)test13(client, *c).then_wrapped([](future<> f) {
                     try {
                         f.get();
                         fmt::print("test13 shold not get here\n");
@@ -218,7 +216,7 @@ int main(int ac, char** av) {
                     }
                 });
                 (void)sleep(500us).then([c] { c->cancel(); });
-                (void)test_message_to_big(*client, uninitialized_string(10'000'001)).then_wrapped([](future<> f) {
+                (void)test_message_to_big(client, uninitialized_string(10'000'001)).then_wrapped([](future<> f) {
                     try {
                         f.get();
                         fmt::print("test message to big shold not get here\n");
@@ -230,11 +228,11 @@ int main(int ac, char** av) {
                 });
             }
             // delay a little for a time-sensitive test
-            (void)sleep(400ms).then([test12] () mutable {
+            (void)sleep(400ms).then([test12, &client] () mutable {
                 // server is configured for 10MB max, throw 25MB worth of requests at it.
                 auto now = rpc::rpc_clock_type::now();
-                return parallel_for_each(std::views::iota(0, 25), [test12, now] (int idx) mutable {
-                    return test12(*client, 100, uninitialized_string(1'000'000)).then([idx, now] {
+                return parallel_for_each(std::views::iota(0, 25), [test12, now, &client] (int idx) mutable {
+                    return test12(client, 100, uninitialized_string(1'000'000)).then([idx, now] {
                         auto later = rpc::rpc_clock_type::now();
                         auto delta = std::chrono::duration_cast<std::chrono::milliseconds>(later - now);
                         fmt::print("idx {:d} completed after {:d} ms\n", idx, delta.count());
@@ -245,9 +243,9 @@ int main(int ac, char** av) {
                     fmt::print("test12 completed after {:d} ms (should be ~300)\n", delta.count());
                 });
             });
-            f.finally([] {
-                return sleep(1s).then([] {
-                    return client->stop();
+            f.finally([&client] {
+                return sleep(1s).then([&client] {
+                    return client.stop();
                 });
             }).get();
         } else {
@@ -296,10 +294,10 @@ int main(int ac, char** av) {
             if (compress) {
                 so.compressor_factory = &mc;
             }
-            server = std::make_unique<rpc::protocol<serializer>::server>(myrpc, so, ipv4_addr{port}, limits);
+            rpc::protocol<serializer>::server server(myrpc, so, ipv4_addr{port}, limits);
             seastar_apps_lib::stop_signal stop_signal;
             stop_signal.wait().get();
-            server->stop().get();
+            server.stop().get();
         }
         return 0;
         });
