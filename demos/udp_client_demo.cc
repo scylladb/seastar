@@ -21,9 +21,11 @@
 
 #include <seastar/core/app-template.hh>
 #include <seastar/core/seastar.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
 #include <iostream>
+#include "../apps/lib/stop_signal.hh"
 
 using namespace seastar;
 using namespace net;
@@ -82,8 +84,12 @@ int main(int ac, char ** av) {
     app.add_options()
         ("server", bpo::value<std::string>(), "Server address")
         ;
-    return app.run_deprecated(ac, av, [&_client, &app] {
-        auto&& config = app.configuration();
-        _client.start(config["server"].as<std::string>());
+    return app.run(ac, av, [&_client, &app] {
+        return seastar::async([&_client, &app] {
+            seastar_apps_lib::stop_signal stop_signal;
+            auto&& config = app.configuration();
+            _client.start(config["server"].as<std::string>());
+            stop_signal.wait().get();
+        });
     });
 }
