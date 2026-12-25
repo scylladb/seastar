@@ -67,13 +67,15 @@ public:
             , _write_buf(_fd.output()) {}
 
         future<> do_read() {
-            return _read_buf.read_exactly(rx_msg_size).then([this] (temporary_buffer<char> buf) {
-                _bytes_read += buf.size();
-                if (buf.size() == 0) {
-                    return make_ready_future();
-                } else {
-                    return do_read();
-                }
+            return repeat([this] {
+                return _read_buf.read_exactly(rx_msg_size).then([this] (temporary_buffer<char> buf) {
+                    _bytes_read += buf.size();
+                    if (buf.size() == 0) {
+                        return stop_iteration::yes;
+                    } else {
+                        return stop_iteration::no;
+                    }
+                });
             });
         }
 
