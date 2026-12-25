@@ -76,26 +76,13 @@ namespace seastar {
 
 namespace internal {
 
-struct alignments {
-    unsigned memory;
-    unsigned disk_read;
-    unsigned disk_write;
-    unsigned disk_overwrite;
-
-    // The kernel/FS ABIs that produce these values (BLKSSZGET, XFS_IOC_DIOINFO,
-    // statx dio_*_align, posix_memalign) all guarantee power-of-two alignments,
-    // and seastar's own I/O paths consume them via `x & (align - 1)` masking
-    // (e.g. computing the unaligned prefix of a read offset), which would
-    // silently produce wrong offsets for a non-power-of-two value.
-    // Returns *this for convenience.
-    const alignments& validated() const {
-        SEASTAR_ASSERT(std::has_single_bit(memory));
-        SEASTAR_ASSERT(std::has_single_bit(disk_read));
-        SEASTAR_ASSERT(std::has_single_bit(disk_write));
-        SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
-        return *this;
-    }
-};
+const alignments& alignments::validated() const {
+    SEASTAR_ASSERT(std::has_single_bit(memory));
+    SEASTAR_ASSERT(std::has_single_bit(disk_read));
+    SEASTAR_ASSERT(std::has_single_bit(disk_write));
+    SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
+    return *this;
+}
 
 // Minimum memory alignment required by posix_memalign
 // Must be power of 2 and multiple of sizeof(void*) (8 bytes on 64-bit, 4 on 32-bit)
@@ -151,10 +138,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options
         , _fd(fd)
 {
     if (fsi.align.has_value()) {
-        _memory_dma_alignment = fsi.align->memory;
-        _disk_read_dma_alignment = fsi.align->disk_read;
-        _disk_write_dma_alignment = fsi.align->disk_write;
-        _disk_overwrite_dma_alignment = fsi.align->disk_overwrite;
+        set_alignments(*fsi.align);
     }
     configure_io_lengths();
 }
@@ -168,6 +152,13 @@ posix_file_impl::~posix_file_impl() {
         // Note: close() can be a blocking operation on NFS
         ::close(_fd);
     }
+}
+
+void posix_file_impl::set_alignments(const internal::alignments& align) noexcept {
+    _memory_dma_alignment = align.memory;
+    _disk_read_dma_alignment = align.disk_read;
+    _disk_write_dma_alignment = align.disk_write;
+    _disk_overwrite_dma_alignment = align.disk_overwrite;
 }
 
 void posix_file_impl::configure_io_lengths() noexcept {
@@ -187,17 +178,14 @@ posix_file_impl::do_dup() {
         _refcount = new std::atomic<unsigned>(1u);
     }
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment,
+            internal::alignments{_memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment},
             _nowait_works, _durable, _aio_fdatasync);
     _refcount->fetch_add(1, std::memory_order_relaxed);
     return ret;
 }
 
 posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* refcount, dev_t device_id,
-        uint32_t memory_dma_alignment,
-        uint32_t disk_read_dma_alignment,
-        uint32_t disk_write_dma_alignment,
-        uint32_t disk_overwrite_dma_alignment,
+        const internal::alignments& align,
         nowait_mode nowait_works, bool durable, bool aio_fdatasync)
         : _refcount(refcount)
         , _nowait_works(nowait_works)
@@ -207,10 +195,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* re
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
         , _fd(fd) {
-    _memory_dma_alignment = memory_dma_alignment;
-    _disk_read_dma_alignment = disk_read_dma_alignment;
-    _disk_write_dma_alignment = disk_write_dma_alignment;
-    _disk_overwrite_dma_alignment = disk_overwrite_dma_alignment;
+    set_alignments(align);
     configure_io_lengths();
 }
 
@@ -1154,7 +1139,7 @@ template <typename FileImpl>
 std::unique_ptr<seastar::file_handle_impl>
 posix_file_handle_impl<FileImpl>::clone() const {
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _align, _nowait_works, _durable, _aio_fdatasync);
     if (_refcount) {
         _refcount->fetch_add(1, std::memory_order_relaxed);
     }
@@ -1165,7 +1150,7 @@ template <typename FileImpl>
 shared_ptr<file_impl>
 posix_file_handle_impl<FileImpl>::to_file() && {
     auto ret = ::seastar::make_shared<FileImpl>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _align, _nowait_works, _durable, _aio_fdatasync);
     _fd = -1;
     _refcount = nullptr;
     return ret;
