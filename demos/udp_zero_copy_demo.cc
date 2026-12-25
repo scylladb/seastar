@@ -21,14 +21,19 @@
 
 #include <seastar/core/seastar.hh>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
 #include <seastar/util/assert.hh>
+#include <seastar/util/log.hh>
+#include <algorithm>
 #include <random>
 #include <iomanip>
 #include <iostream>
+#include "../apps/lib/stop_signal.hh"
 
 using namespace seastar;
 using namespace net;
@@ -55,6 +60,8 @@ private:
     std::mt19937 _rnd;
     std::random_device _randem_dev;
     std::uniform_int_distribution<size_t> _chunk_distribution;
+    future<> _task = make_ready_future<>();
+    bool _stopping = false;
 private:
     char* next_chunk() {
         return _mem + _chunk_distribution(_rnd);
@@ -93,17 +100,25 @@ public:
         _mem = new char[mem_size];
         _mem_size = mem_size;
 
+        // Fill the pool with random bytes. It can be large, so yield every
+        // now and then not to stall the reactor.
+        static constexpr size_t fill_step = 128 * KB;
+        for (size_t off = 0; off < mem_size; off += fill_step) {
+            std::generate_n(_mem + off, std::min(fill_step, mem_size - off), [this] { return _rnd(); });
+            thread::maybe_yield();
+        }
+
         _chunk_distribution = std::uniform_int_distribution<size_t>(0, _mem_size - _chunk_size * 3);
 
         SEASTAR_ASSERT(3 * _chunk_size <= _packet_size);
 
         // Run sender in background.
-        (void)keep_doing([this] {
+        _task = keep_doing([this] {
             return _chan.receive().then([this] (datagram dgram) {
                 auto chunk = next_chunk();
                 std::vector<temporary_buffer<char>> bufs;
                 bufs.reserve(3);
-                for (unsigned int i = 0; i < bufs.size(); i++) {
+                for (unsigned int i = 0; i < 3; i++) {
                     if (_copy) {
                         bufs.emplace_back(temporary_buffer<char>(chunk, _chunk_size));
                     } else {
@@ -113,12 +128,24 @@ public:
                 }
                 return send(dgram.get_src(), std::move(bufs));
             });
+        }).handle_exception([this] (std::exception_ptr ep) {
+            // receive() and send() fail when the channel is shut down, that's how the loop stops
+            if (!_stopping) {
+                std::cerr << fmt::format("Server loop failed: {}\n", seastar::formattable(ep));
+            }
         });
+    }
+
+    future<> stop() {
+        _stopping = true;
+        _stats_timer.cancel();
+        _chan.shutdown_input();
+        _chan.shutdown_output();
+        return std::move(_task);
     }
 };
 
 int main(int ac, char ** av) {
-    server s;
     app_template app;
     app.add_options()
         ("chunk-size", bpo::value<int>()->default_value(1024),
@@ -127,11 +154,23 @@ int main(int ac, char ** av) {
              "Memory pool size in MiB")
         ("copy", "Copy data rather than send via zero-copy")
         ;
-    return app.run_deprecated(ac, av, [&app, &s] {
-        auto&& config = app.configuration();
-        auto chunk_size = config["chunk-size"].as<int>();
-        auto mem_size = (size_t)config["mem-size"].as<int>() * MB;
-        auto copy = config.count("copy");
-        s.start(chunk_size, copy, mem_size);
+    return app.run(ac, av, [&app] {
+        return seastar::async([&app] {
+            seastar_apps_lib::stop_signal stop_signal;
+            server s;
+            auto&& config = app.configuration();
+            auto chunk_size = config["chunk-size"].as<int>();
+            auto mem_size_mb = config["mem-size"].as<int>();
+            if (mem_size_mb <= 0) {
+                std::cerr << "Error: --mem-size must be positive\n";
+                return 1;
+            }
+            auto mem_size = (size_t)mem_size_mb * MB;
+            auto copy = config.count("copy");
+            s.start(chunk_size, copy, mem_size);
+            stop_signal.wait().get();
+            s.stop().get();
+            return 0;
+        });
     });
 }
