@@ -143,6 +143,7 @@ public:
     static future<> fdatasync(bool with_aio, int fd, internal::io_sink& sink);
 
 private:
+    void set_alignments(const internal::alignments& align) noexcept;
     void configure_io_lengths() noexcept;
 
     /**

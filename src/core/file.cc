@@ -138,10 +138,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options
         , _fd(fd)
 {
     if (fsi.align.has_value()) {
-        _memory_dma_alignment = fsi.align->memory;
-        _disk_read_dma_alignment = fsi.align->disk_read;
-        _disk_write_dma_alignment = fsi.align->disk_write;
-        _disk_overwrite_dma_alignment = fsi.align->disk_overwrite;
+        set_alignments(*fsi.align);
     }
     configure_io_lengths();
 }
@@ -155,6 +152,13 @@ posix_file_impl::~posix_file_impl() {
         // Note: close() can be a blocking operation on NFS
         ::close(_fd);
     }
+}
+
+void posix_file_impl::set_alignments(const internal::alignments& align) noexcept {
+    _memory_dma_alignment = align.memory;
+    _disk_read_dma_alignment = align.disk_read;
+    _disk_write_dma_alignment = align.disk_write;
+    _disk_overwrite_dma_alignment = align.disk_overwrite;
 }
 
 void posix_file_impl::configure_io_lengths() noexcept {
@@ -191,10 +195,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* re
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
         , _fd(fd) {
-    _memory_dma_alignment = align.memory;
-    _disk_read_dma_alignment = align.disk_read;
-    _disk_write_dma_alignment = align.disk_write;
-    _disk_overwrite_dma_alignment = align.disk_overwrite;
+    set_alignments(align);
     configure_io_lengths();
 }
 
