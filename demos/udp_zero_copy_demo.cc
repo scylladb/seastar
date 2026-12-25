@@ -137,7 +137,6 @@ public:
 };
 
 int main(int ac, char ** av) {
-    server s;
     app_template app;
     app.add_options()
         ("chunk-size", bpo::value<int>()->default_value(1024),
@@ -146,9 +145,10 @@ int main(int ac, char ** av) {
              "Memory pool size in MiB")
         ("copy", "Copy data rather than send via zero-copy")
         ;
-    return app.run(ac, av, [&app, &s] {
-        return seastar::async([&app, &s] {
+    return app.run(ac, av, [&app] {
+        return seastar::async([&app] {
             seastar_apps_lib::stop_signal stop_signal;
+            server s;
             auto&& config = app.configuration();
             auto chunk_size = config["chunk-size"].as<int>();
             auto mem_size = (size_t)config["mem-size"].as<int>() * MB;
