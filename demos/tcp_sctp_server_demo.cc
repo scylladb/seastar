@@ -27,6 +27,7 @@
 #include <seastar/core/print.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/util/closeable.hh>
+#include <memory>
 #include <vector>
 #include <iostream>
 #include "../apps/lib/stop_signal.hh"
@@ -83,9 +84,9 @@ public:
         return listeners[which].accept().then([this, &listeners] (accept_result ar) mutable {
             connected_socket fd = std::move(ar.connection);
             socket_address addr = std::move(ar.remote_address);
-            auto conn = new connection(*this, std::move(fd), addr);
-            (void)conn->process().then_wrapped([conn] (auto&& f) {
-                delete conn;
+            auto conn = std::make_unique<connection>(*this, std::move(fd), addr);
+            auto done = conn->process();
+            (void)done.then_wrapped([conn = std::move(conn)] (auto&& f) {
                 try {
                     f.get();
                 } catch (std::exception& ex) {
