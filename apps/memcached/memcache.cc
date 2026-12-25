@@ -40,6 +40,7 @@
 #include <seastar/core/slab.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/print.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/net/api.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/memory-data-sink.hh>
@@ -48,6 +49,7 @@
 #include <seastar/util/log.hh>
 #include "ascii.hh"
 #include "memcached.hh"
+#include "../lib/stop_signal.hh"
 #include <unistd.h>
 
 #define PLATFORM "seastar"
@@ -1486,7 +1488,10 @@ int main(int ac, char** av) {
              "Specify UDP and TCP ports for memcached server to listen on")
         ;
 
-    return app.run_deprecated(ac, av, [&] {
+    return app.run(ac, av, [&] {
+        return seastar::async([&] {
+            seastar_apps_lib::stop_signal stop_signal;
+
         internal::at_exit([&] { return tcp_server.stop(); });
         internal::at_exit([&] { return udp_server.stop(); });
         internal::at_exit([&] { return cache_peers.stop(); });
@@ -1496,7 +1501,7 @@ int main(int ac, char** av) {
         uint16_t port = config["port"].as<uint16_t>();
         uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
         uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
-        return cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).then([&system_stats] {
+        cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).then([&system_stats] {
             return system_stats.start(memcache::clock_type::now());
         }).then([&] {
             std::cout << PLATFORM << " memcached " << VERSION << "\n";
@@ -1520,6 +1525,10 @@ int main(int ac, char** av) {
             if (start_stats) {
                 stats.start();
             }
+        }).get();
+
+            stop_signal.wait().get();
+            return 0;
         });
     });
 }
