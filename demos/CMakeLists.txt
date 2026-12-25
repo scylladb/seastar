@@ -83,9 +83,6 @@ seastar_add_demo (l3
 seastar_add_demo (rpc
   SOURCES rpc_demo.cc)
 
-seastar_add_demo (scheduling_group
-  SOURCES scheduling_group_demo.cc)
-
 seastar_add_demo (tcp
   SOURCES tcp_demo.cc)
 
