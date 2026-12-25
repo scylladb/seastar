@@ -346,7 +346,99 @@ static future<> do_test_fairness(layout& l) {
         co_await run_busyloops(run_groups, run_workers, expectations);
     }
 }
+
+// Expected fraction of the CPU time for each group. A group whose worker goes idle is
+// only active for a part of the time, independently of the others, so the result is the
+// sum over all sets of simultaneously active groups of the probability of the set times
+// the group's share in it.
+static std::vector<float> expected_cpu_time(const std::vector<unsigned>& indices, const std::vector<unsigned>& shares,
+        const std::array<unsigned, 2>& sg_shares, const std::vector<worker>& workers) {
+    unsigned n = indices.size();
+    auto sg_of = [&] (unsigned i) { return indices[i] < 3 ? -1 : indices[i] < 6 ? 0 : 1; };
+    auto duty = [&] (unsigned i) { return float(workers[i].busy.count()) / (workers[i].busy + workers[i].idle).count(); };
+    std::vector<float> ret(n, 0.0);
+    for (unsigned active = 1; active < (1u << n); active++) {
+        float probability = 1.0;
+        unsigned root_total = 0;
+        std::array<unsigned, 2> sg_total = { 0, 0 };
+        for (unsigned i = 0; i < n; i++) {
+            if (!(active & (1u << i))) {
+                probability *= 1.0 - duty(i);
+                continue;
+            }
+            probability *= duty(i);
+            if (auto sg = sg_of(i); sg < 0) {
+                root_total += shares[i];
+            } else {
+                if (sg_total[sg] == 0) {
+                    root_total += sg_shares[sg];
+                }
+                sg_total[sg] += shares[i];
+            }
+        }
+        for (unsigned i = 0; i < n; i++) {
+            if (!(active & (1u << i))) {
+                continue;
+            }
+            if (auto sg = sg_of(i); sg < 0) {
+                ret[i] += probability * shares[i] / root_total;
+            } else {
+                ret[i] += probability * sg_shares[sg] / root_total * shares[i] / sg_total[sg];
+            }
+        }
+    }
+    return ret;
+}
+
+static future<> do_test_fairness_interactive(layout& l) {
+    using namespace std::chrono_literals;
+    struct scenario {
+        std::vector<unsigned> indices; // 0-2 are root groups, 3-5 and 6-8 are in the two supergroups
+        std::vector<unsigned> shares;
+        std::array<unsigned, 2> sg_shares;
+        std::vector<std::chrono::milliseconds> busy;
+        std::vector<std::chrono::milliseconds> idle;
+    };
+    const std::vector<scenario> scenarios = {
+        // an always-busy group and a half-busy one with twice the shares, both at the root
+        { {0, 1},    {1, 2},    {1, 1}, {10ms, 10ms},       {0ms, 10ms} },
+        // an always-busy group and two part-time ones (half and quarter busy), all at the root
+        { {0, 1, 2}, {1, 2, 1}, {1, 1}, {10ms, 10ms, 7ms},  {0ms, 10ms, 21ms} },
+        // an always-busy root group against a supergroup with a half-busy and an always-busy group in it
+        { {0, 3, 4}, {1, 1, 2}, {2, 1}, {10ms, 10ms, 10ms}, {0ms, 10ms, 0ms} },
+        // two half-busy groups in one supergroup against an always-busy group in the other
+        { {3, 4, 6}, {1, 1, 1}, {1, 1}, {10ms, 14ms, 10ms}, {10ms, 14ms, 0ms} },
+    };
+
+    for (unsigned test = 0; test < scenarios.size(); test++) {
+        auto& sc = scenarios[test];
+        fmt::print("=== TEST-{} ===\n", test);
+        std::vector<seastar::scheduling_group> groups;
+        std::vector<worker> workers;
+        for (unsigned i = 0; i < sc.indices.size(); i++) {
+            auto sg = l.groups[sc.indices[i]];
+            sg.set_shares(sc.shares[i] * 100);
+            groups.push_back(sg);
+            workers.push_back(worker {
+                .task_time = std::chrono::microseconds(100),
+                .concurrency = 1,
+                .in_thread = false,
+                .busy = sc.busy[i],
+                .idle = sc.idle[i],
+            });
+            fmt::print("  group {}: shares {}, busy for {}, idle for {}\n", sc.indices[i], sc.shares[i], sc.busy[i], sc.idle[i]);
+        }
+        l.sgroups[0].set_shares(sc.sg_shares[0] * 100);
+        l.sgroups[1].set_shares(sc.sg_shares[1] * 100);
+
+        co_await run_busyloops(groups, workers, expected_cpu_time(sc.indices, sc.shares, sc.sg_shares, workers), 0.25);
+    }
+}
 #else
+static future<> do_test_fairness_interactive(layout& l) {
+    fmt::print("Skipping CPU fairness test in debug mode\n");
+    return make_ready_future<>();
+}
 static future<> do_test_fairness(layout& l) {
     fmt::print("Skipping CPU fairness test in debug mode\n");
     return make_ready_future<>();
@@ -356,6 +448,12 @@ static future<> do_test_fairness(layout& l) {
 SEASTAR_TEST_CASE(test_fairness) {
     auto l = co_await layout::create();
     co_await do_test_fairness(l);
+    co_await l.destroy();
+}
+
+SEASTAR_TEST_CASE(test_fairness_interactive) {
+    auto l = co_await layout::create();
+    co_await do_test_fairness_interactive(l);
     co_await l.destroy();
 }
 
