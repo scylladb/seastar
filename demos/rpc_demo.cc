@@ -299,6 +299,7 @@ int main(int ac, char** av) {
             server = std::make_unique<rpc::protocol<serializer>::server>(myrpc, so, ipv4_addr{port}, limits);
             seastar_apps_lib::stop_signal stop_signal;
             stop_signal.wait().get();
+            server->stop().get();
         }
         return 0;
         });
