@@ -142,14 +142,15 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 
 #ifndef SEASTAR_SHUFFLE_TASK_QUEUE
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<float> expected) {
+    using clock = std::chrono::steady_clock;
     std::vector<uint64_t> counts;
     std::vector<future<>> f;
     bool keep_going = true;
 
     auto run_and_count = [&keep_going] (uint64_t& c) -> future<> {
         do {
-            auto stop = std::chrono::steady_clock::now() + std::chrono::microseconds(10);
-            while (std::chrono::steady_clock::now() < stop) ;
+            auto stop = clock::now() + std::chrono::microseconds(10);
+            while (clock::now() < stop) ;
             c++;
             co_await yield();
         } while (keep_going);
@@ -169,7 +170,7 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
     }
 
     auto sample_period = std::chrono::milliseconds(100);
-    auto stop_at = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    auto stop_at = clock::now() + std::chrono::minutes(2);
     bool ok = true;
 
   do {
@@ -190,7 +191,7 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
         ok &= (dev < 0.07);
     }
     sample_period = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::duration<double>>(sample_period) * 1.618);
-  } while (!ok && (std::chrono::steady_clock::now() <= stop_at));
+  } while (!ok && (clock::now() <= stop_at));
 
     keep_going = false;
     co_await when_all(f.begin(), f.end());
