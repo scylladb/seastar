@@ -21,6 +21,7 @@
 
 #include <iostream>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/sharded.hh>
@@ -53,6 +54,7 @@ private:
     lowres_clock::time_point _latest_finished = lowres_clock::time_point::min();
     size_t _processed_bytes;
     unsigned _num_reported;
+    gate _tests;
 public:
     class connection {
         connected_socket _fd;
@@ -144,7 +146,7 @@ public:
         auto started = lowres_clock::now();
         return conn->ping(_pings_per_connection).then([started] {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::ping_report, started, finished);
+            return clients.invoke_on(0, &client::ping_report, started, finished);
         });
     }
 
@@ -152,7 +154,7 @@ public:
         auto started = lowres_clock::now();
         return conn->rxrx().then([started] (size_t bytes) {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
+            return clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
         });
     }
 
@@ -160,7 +162,7 @@ public:
         auto started = lowres_clock::now();
         return conn->txtx().then([started] (size_t bytes) {
             auto finished = lowres_clock::now();
-            (void)clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
+            return clients.invoke_on(0, &client::rxtx_report, started, finished, bytes);
         });
     }
 
@@ -219,7 +221,7 @@ public:
             socket_address local = socket_address(::sockaddr_in{AF_INET, INADDR_ANY, {0}});
             (void)connect(make_ipv4_address(server_addr), local, protocol).then([this, test] (connected_socket fd) {
                 auto conn = new connection(std::move(fd));
-                (void)(this->*tests.at(test))(conn).then_wrapped([conn] (auto&& f) {
+                return (this->*tests.at(test))(conn).then_wrapped([conn] (auto&& f) {
                     delete conn;
                     try {
                         f.get();
@@ -227,12 +229,13 @@ public:
                         fmt::print(std::cerr, "request error: {}\n", ex.what());
                     }
                 });
-            });
+            }).finally([holder = _tests.hold()] {});
         }
         return make_ready_future();
     }
+    // Waits for the tests started on this shard to finish and report
     future<> stop() {
-        return make_ready_future();
+        return _tests.close();
     }
 
     typedef future<> (client::*test_fn)(connection *conn);
