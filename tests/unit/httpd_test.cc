@@ -399,27 +399,32 @@ SEASTAR_THREAD_TEST_CASE(test_directory_handler_path_traversal) {
     write_file(doc_root / "index.html", "public");
     // A file sitting next to doc_root that traversal would try to reach.
     write_file(tmp.path() / "secret", "secret");
+    // "/-secret" would reach this if no '/' followed doc_root. See issue #3971.
+    write_file(tmp.path() / "public-secret", "secret");
 
-    // doc_root ends with '/': get_decoded_param() strips the path matcher's
-    // leading '/' from the param, so the handler concatenates doc_root + name.
-    directory_handler handler(doc_root.native() + "/");
-
-    auto handle = [&handler] (sstring param) {
+    auto handle = [] (sstring root, sstring param) {
+        directory_handler handler(root);
         auto req = std::make_unique<http::request>();
         req->param.set("path", std::move(param));
         auto rep = std::make_unique<http::reply>();
         return handler.handle("", std::move(req), std::move(rep)).get();
     };
 
-    // A legitimate request inside doc_root is served.
-    BOOST_REQUIRE_EQUAL((int)handle("/index.html")->_status,
+    // A legitimate request is served whether or not doc_root ends with '/'.
+    BOOST_REQUIRE_EQUAL((int)handle(doc_root.native(), "/index.html")->_status,
+                        (int)http::reply::status_type::ok);
+    BOOST_REQUIRE_EQUAL((int)handle(doc_root.native() + "/", "/index.html")->_status,
                         (int)http::reply::status_type::ok);
 
-    // Raw and percent-encoded traversal must not escape doc_root.
-    for (sstring param : {"/../secret", "/%2e%2e%2fsecret", "/subdir/../../secret"}) {
-        BOOST_REQUIRE_EQUAL((int)handle(param)->_status,
+    // Raw and percent-encoded traversal, and "/-secret", must not escape doc_root.
+    for (sstring param : {"/../secret", "/%2e%2e%2fsecret", "/subdir/../../secret", "/-secret"}) {
+        BOOST_REQUIRE_EQUAL((int)handle(doc_root.native(), param)->_status,
                             (int)http::reply::status_type::not_found);
     }
+
+    // An empty doc_root is the working directory, not the filesystem root.
+    BOOST_REQUIRE_EQUAL((int)handle("", (tmp.path() / "secret").native())->_status,
+                        (int)http::reply::status_type::not_found);
 }
 
 SEASTAR_TEST_CASE(test_routes) {

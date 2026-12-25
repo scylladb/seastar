@@ -115,7 +115,7 @@ protected:
  * The directory handler get a disk path in the
  * constructor.
  * and expect a path parameter in the handle method.
- * it would concatenate the two and return the file
+ * it would concatenate the two, separated by a '/', and return the file
  * e.g. if the path is /usr/mgmt/public in the path
  * parameter is index.html
  * handle will return the content of /usr/mgmt/public/index.html
@@ -125,7 +125,8 @@ public:
 
     /**
      * The directory handler map a base path and a path parameter to a file
-     * @param doc_root the root directory to search the file from.
+     * @param doc_root the root directory to search the file from. A trailing
+     * '/' is optional. An empty doc_root means the working directory.
      * @param transformer an optional file transformer
      * For example if the root is '/usr/mgmt/public' and the path parameter
      * will be '/css/style.css' the file wil be /usr/mgmt/public/css/style.css'
