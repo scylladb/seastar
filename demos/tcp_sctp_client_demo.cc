@@ -21,6 +21,7 @@
 
 #include <iostream>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/print.hh>
@@ -77,14 +78,17 @@ public:
         }
 
         future<> do_write(int end) {
-            if (end == 0) {
-                return make_ready_future();
-            }
-            return _write_buf.write(str_txbuf).then([this] {
-                _bytes_write += tx_msg_size;
-                return _write_buf.flush();
-            }).then([this, end] {
-                return do_write(end - 1);
+            return repeat([this, end] () mutable {
+                if (end == 0) {
+                    return make_ready_future<stop_iteration>(stop_iteration::yes);
+                }
+                end--;
+                return _write_buf.write(str_txbuf).then([this] {
+                    _bytes_write += tx_msg_size;
+                    return _write_buf.flush();
+                }).then([] {
+                    return stop_iteration::no;
+                });
             });
         }
 
