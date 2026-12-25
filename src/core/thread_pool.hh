@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <seastar/core/reactor.hh>
 #include "syscall_work_queue.hh"
 
 namespace seastar {
@@ -62,6 +63,10 @@ class thread_pool {
 public:
     explicit thread_pool(sstring thread_name, file_desc& notify);
     ~thread_pool();
+
+    // Returns the pool of the local reactor that serves blocking syscalls
+    static thread_pool& local() noexcept;
+
     template <typename T, typename Func>
     future<T> submit(internal::thread_pool_submit_reason reason, Func func) noexcept {
         metrics.record_reason(reason);
@@ -85,6 +90,10 @@ public:
 private:
     void work(sstring thread_name);
 };
+
+inline thread_pool& thread_pool::local() noexcept {
+    return *engine()._thread_pool;
+}
 
 
 }
