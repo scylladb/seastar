@@ -1501,31 +1501,28 @@ int main(int ac, char** av) {
         uint16_t port = config["port"].as<uint16_t>();
         uint64_t per_cpu_slab_size = config["max-slab-size"].as<uint64_t>() * MB;
         uint64_t slab_page_size = config["slab-page-size"].as<uint64_t>() * MB;
-        cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).then([&system_stats] {
-            return system_stats.start(memcache::clock_type::now());
-        }).then([&] {
-            std::cout << PLATFORM << " memcached " << VERSION << "\n";
-            return make_ready_future<>();
-        }).then([&, port] {
-            return tcp_server.start(std::ref(cache), std::ref(system_stats), port);
-        }).then([&tcp_server] {
-            return tcp_server.invoke_on_all(&memcache::tcp_server::start);
-        }).then([&, port] {
-            if (engine().net().has_per_core_namespace()) {
-                return udp_server.start(std::ref(cache), std::ref(system_stats), port);
-            } else {
-                return udp_server.start_single(std::ref(cache), std::ref(system_stats), port);
-            }
-        }).then([&] {
-            return udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
-                    (size_t)config["max-datagram-size"].as<int>());
-        }).then([&] {
-            return udp_server.invoke_on_all(&memcache::udp_server::start);
-        }).then([&stats, start_stats = config.count("stats")] {
-            if (start_stats) {
-                stats.start();
-            }
-        }).get();
+
+        cache_peers.start(std::move(per_cpu_slab_size), std::move(slab_page_size)).get();
+
+        system_stats.start(memcache::clock_type::now()).get();
+
+        std::cout << PLATFORM << " memcached " << VERSION << "\n";
+
+        tcp_server.start(std::ref(cache), std::ref(system_stats), port).get();
+        tcp_server.invoke_on_all(&memcache::tcp_server::start).get();
+
+        if (engine().net().has_per_core_namespace()) {
+            udp_server.start(std::ref(cache), std::ref(system_stats), port).get();
+        } else {
+            udp_server.start_single(std::ref(cache), std::ref(system_stats), port).get();
+        }
+        udp_server.invoke_on_all(&memcache::udp_server::set_max_datagram_size,
+                (size_t)config["max-datagram-size"].as<int>()).get();
+        udp_server.invoke_on_all(&memcache::udp_server::start).get();
+
+        if (config.count("stats")) {
+            stats.start();
+        }
 
             stop_signal.wait().get();
             return 0;
