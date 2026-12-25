@@ -29,6 +29,7 @@
 #include <seastar/net/api.hh>
 #include <seastar/util/assert.hh>
 #include <seastar/util/log.hh>
+#include <algorithm>
 #include <random>
 #include <iomanip>
 #include <iostream>
@@ -98,6 +99,14 @@ public:
 
         _mem = new char[mem_size];
         _mem_size = mem_size;
+
+        // Fill the pool with random bytes. It can be large, so yield every
+        // now and then not to stall the reactor.
+        static constexpr size_t fill_step = 128 * KB;
+        for (size_t off = 0; off < mem_size; off += fill_step) {
+            std::generate_n(_mem + off, std::min(fill_step, mem_size - off), [this] { return _rnd(); });
+            thread::maybe_yield();
+        }
 
         _chunk_distribution = std::uniform_int_distribution<size_t>(0, _mem_size - _chunk_size * 3);
 
