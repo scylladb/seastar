@@ -22,6 +22,7 @@
 #include <fmt/core.h>
 #include <fmt/ranges.h>
 #include <fmt/chrono.h>
+#include <array>
 #include <vector>
 #include <chrono>
 
@@ -143,6 +144,7 @@ SEASTAR_TEST_CASE(test_stall_in_nested_group_is_counted_once) {
 #ifndef SEASTAR_SHUFFLE_TASK_QUEUE
 // Describes how a scheduling group loads the CPU
 struct worker {
+    std::chrono::microseconds task_time; // for how long a single task spins
 };
 
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
@@ -154,7 +156,7 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
     auto run_and_account = [&keep_going] (clock::duration& runtime, worker w) -> future<> {
         do {
             auto start = clock::now();
-            auto stop = start + std::chrono::microseconds(10);
+            auto stop = start + w.task_time;
             while (clock::now() < stop) ;
             runtime += clock::now() - start;
             co_await yield();
@@ -211,6 +213,13 @@ static future<> do_test_fairness(layout& l) {
     std::default_random_engine random_engine(testing::local_random_engine());
     std::uniform_int_distribution<unsigned> ng_dist(2, 5);
     std::uniform_int_distribution<unsigned> shares_dist(1, 5);
+    static constexpr std::array<std::chrono::microseconds, 4> task_times = {
+        std::chrono::microseconds(10),
+        std::chrono::microseconds(100),
+        std::chrono::microseconds(400),
+        std::chrono::microseconds(1000),
+    };
+    std::uniform_int_distribution<unsigned> task_time_dist(0, task_times.size() - 1);
 
     for (int test = 0; test < 8; test++) {
         fmt::print("=== TEST-{} ===\n", test);
@@ -245,6 +254,7 @@ static future<> do_test_fairness(layout& l) {
             run_groups.push_back(sg);
             run_shares.push_back(shares);
             run_workers.push_back(worker {
+                .task_time = task_times[task_time_dist(random_engine)],
             });
 
             if (idx < 3) {
@@ -271,6 +281,9 @@ static future<> do_test_fairness(layout& l) {
         }
 
         fmt::print("Shares: {}\n", run_shares);
+        for (unsigned i = 0; i < ngroups; i++) {
+            fmt::print("  worker {}: task time {}\n", i, run_workers[i].task_time);
+        }
         if (sg1_shares != 0) {
             fmt::print("  supergroup 1 shares = {}\n", sg1_shares);
         }
