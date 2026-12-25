@@ -147,6 +147,8 @@ struct worker {
     std::chrono::microseconds task_time; // for how long a single task spins
     unsigned concurrency; // how many tasks run in the group
     bool in_thread; // run tasks in seastar threads, not in continuations
+    std::chrono::milliseconds busy = std::chrono::milliseconds(0); // for how long tasks keep running before going idle
+    std::chrono::milliseconds idle = std::chrono::milliseconds(0); // for how long tasks sleep then, zero for always busy
 };
 
 static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std::vector<worker> workers, std::vector<float> expected) {
@@ -162,18 +164,28 @@ static future<> run_busyloops(std::vector<seastar::scheduling_group> groups, std
         runtime += clock::now() - start;
     };
     auto run_and_account = [&keep_going, &spin_and_account] (clock::duration& runtime, worker w) -> future<> {
+        auto busy_until = clock::now() + w.busy;
         do {
             spin_and_account(runtime, w);
             co_await yield();
+            if (w.idle != std::chrono::milliseconds(0) && clock::now() >= busy_until) {
+                co_await seastar::sleep(w.idle);
+                busy_until = clock::now() + w.busy;
+            }
         } while (keep_going);
     };
     auto run_and_account_in_thread = [&keep_going, &spin_and_account] (seastar::scheduling_group sg, clock::duration& runtime, worker w) {
         seastar::thread_attributes attr;
         attr.sched_group = sg;
         return seastar::async(attr, [&keep_going, &spin_and_account, &runtime, w] {
+            auto busy_until = clock::now() + w.busy;
             do {
                 spin_and_account(runtime, w);
                 seastar::thread::yield();
+                if (w.idle != std::chrono::milliseconds(0) && clock::now() >= busy_until) {
+                    seastar::sleep(w.idle).get();
+                    busy_until = clock::now() + w.busy;
+                }
             } while (keep_going);
         });
     };
