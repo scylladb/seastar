@@ -13,6 +13,8 @@ Example:
 
         git commit -s -m "core: some descriptive commit message"
 
+   Note that `-s` does not cryptographically sign the commit. Commits in GitHub pull requests must also be signed; see [Signed commits](../CONTRIBUTING.md#signed-commits). Patches sent by email do not carry commit signatures.
+
 2. Then send an email to the Google Group:
 
         git send-email <revision>..<final_revision> --to seastar-dev@googlegroups.com
