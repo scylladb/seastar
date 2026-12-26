@@ -1056,9 +1056,9 @@ class metrics_handler : public httpd::handler_base  {
      */
     std::function<bool(const mi::labels_type&)> make_filter(const http::request& req) {
         std::unordered_map<sstring, std::regex> matcher;
-        auto labels = mi::get_local_impl()->get_labels();
+        const auto& local_labels = mi::get_local_impl()->get_labels();
         for (auto&& qp : req.get_query_params()) {
-            if (labels.find(qp.first) != labels.end()) {
+            if (local_labels.find(qp.first) != local_labels.end()) {
                 matcher.emplace(qp.first, std::regex(qp.second.back().c_str()));
             }
         }
