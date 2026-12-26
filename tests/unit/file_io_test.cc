@@ -769,6 +769,130 @@ SEASTAR_TEST_CASE(test_underlying_file) {
     });
 }
 
+// Run with TMPDIR on a reflink-capable filesystem (XFS with reflink=1, btrfs) to
+// exercise the clone path; elsewhere (e.g. tmpfs) only the unsupported path is tested.
+SEASTAR_TEST_CASE(test_file_clone_range) {
+    return tmp_dir::do_with_thread([] (tmp_dir& t) {
+        auto is_unsupported = [] (const std::system_error& e) {
+            auto v = e.code().value();
+            return v == EOPNOTSUPP || v == EXDEV || v == EINVAL;
+        };
+        auto expect_errno = [] (int expected) {
+            return [expected] (const std::system_error& e) { return e.code().value() == expected; };
+        };
+
+        auto oflags = open_flags::rw | open_flags::create | open_flags::truncate;
+        auto src = open_file_dma((t.get_path() / "src").native(), oflags).get();
+        auto close_src = deferred_close(src);
+        auto dst = open_file_dma((t.get_path() / "dst").native(), oflags).get();
+        auto close_dst = deferred_close(dst);
+
+        // Non-posix files can't take part, whatever the filesystem.
+        auto layered = file(make_shared<test_layered_file>(src));
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(layered, 0, 0, 0).get(), std::system_error, expect_errno(EXDEV));
+        BOOST_REQUIRE_EXCEPTION(layered.clone_range(dst, 0, 0, 0).get(), std::system_error, expect_errno(EOPNOTSUPP));
+
+        // Cloning a file into itself is rejected, also through a copy of the file object.
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(dst, 0, 0, 0).get(), std::system_error, expect_errno(EINVAL));
+        auto dst_copy = dst;
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(dst_copy, 0, 0, 0).get(), std::system_error, expect_errno(EINVAL));
+
+        // Use the filesystem block size as the clone granularity; it's at least the DMA alignment.
+        const uint64_t bs = std::max<uint64_t>(src.stat().get().st_blksize, src.disk_write_dma_alignment());
+        constexpr size_t nr_blocks = 4;
+        constexpr uint64_t tail = 100;
+        auto wbuf = allocate_aligned_buffer<char>(nr_blocks * bs, src.memory_dma_alignment());
+        for (size_t i = 0; i < nr_blocks * bs; ++i) {
+            wbuf[i] = char(i * 7 + i / bs);
+        }
+        BOOST_REQUIRE_EQUAL(src.dma_write(0, wbuf.get(), nr_blocks * bs).get(), nr_blocks * bs);
+        // Make the source end mid-block, to test cloning an unaligned tail.
+        const uint64_t src_size = (nr_blocks - 1) * bs + tail;
+        src.truncate(src_size).get();
+        src.flush().get();
+        std::string_view expected(wbuf.get(), src_size);
+
+        auto read_dst = [&] (uint64_t pos, uint64_t len) {
+            auto buf = dst.dma_read<char>(pos, len).get();
+            return std::string(buf.get(), buf.size());
+        };
+
+        // Share block 1 of src as block 0 of dst.
+        try {
+            dst.clone_range(src, bs, bs, 0).get();
+        } catch (const std::system_error& e) {
+            if (!is_unsupported(e)) {
+                throw;
+            }
+            BOOST_TEST_MESSAGE(fmt::format("clone_range not supported in {}: {}; skipping", t.get_path().native(), e.what()));
+            return;
+        }
+        BOOST_TEST_MESSAGE(fmt::format("clone_range supported in {}", t.get_path().native()));
+        BOOST_REQUIRE_EQUAL(dst.size().get(), bs);
+        BOOST_REQUIRE(read_dst(0, bs) == expected.substr(bs, bs));
+
+        // Length 0 shares up to the (unaligned) end of src; dst grows to match.
+        dst.clone_range(src, 2 * bs, 0, bs).get();
+        BOOST_REQUIRE_EQUAL(dst.size().get(), bs + (src_size - 2 * bs));
+        BOOST_REQUIRE_EQUAL(dst.stat().get().st_size, bs + (src_size - 2 * bs));
+        BOOST_REQUIRE(read_dst(0, 3 * bs) == expected.substr(bs, src_size - bs));
+
+        // Misaligned ranges are rejected.
+        BOOST_REQUIRE_EXCEPTION(dst.clone_range(src, 1, bs, 0).get(), std::system_error, expect_errno(EINVAL));
+
+        // Writes to the clone don't leak into the source.
+        auto zeros = allocate_aligned_buffer<char>(bs, dst.memory_dma_alignment());
+        std::fill_n(zeros.get(), bs, 0);
+        BOOST_REQUIRE_EQUAL(dst.dma_write(0, zeros.get(), bs).get(), bs);
+        auto sbuf = src.dma_read<char>(bs, bs).get();
+        BOOST_REQUIRE(std::string_view(sbuf.get(), sbuf.size()) == expected.substr(bs, bs));
+        BOOST_REQUIRE(read_dst(0, bs) == std::string(bs, '\0'));
+
+        // An empty range (src_offset at the end of src) clones nothing and leaves dst alone.
+        auto dst_size = dst.size().get();
+        dst.clone_range(src, src_size, 0, dst_size + bs).get();
+        BOOST_REQUIRE_EQUAL(dst.size().get(), dst_size);
+        BOOST_REQUIRE_EQUAL(dst.stat().get().st_size, dst_size);
+
+        // Length 0 stops at the logical end of a source with a speculative (sloppy size)
+        // extension, rather than at the larger size the kernel sees.
+        file_open_options sloppy_opts;
+        sloppy_opts.sloppy_size = true;
+        sloppy_opts.sloppy_size_hint = 16 * bs;
+        auto sloppy = open_file_dma((t.get_path() / "sloppy").native(), oflags, sloppy_opts).get();
+        auto close_sloppy = deferred_close(sloppy);
+        BOOST_REQUIRE_EQUAL(sloppy.dma_write(0, wbuf.get(), bs).get(), bs);
+        BOOST_REQUIRE_EQUAL(sloppy.size().get(), bs);
+        auto dst2 = open_file_dma((t.get_path() / "dst2").native(), oflags).get();
+        auto close_dst2 = deferred_close(dst2);
+        dst2.clone_range(sloppy, 0, 0, 0).get();
+        BOOST_REQUIRE_EQUAL(dst2.size().get(), bs);
+        // An explicit range past the logical end is rejected, though the kernel sees a larger file.
+        BOOST_REQUIRE_EXCEPTION(dst2.clone_range(sloppy, 0, 2 * bs, 0).get(), std::system_error, expect_errno(EINVAL));
+        BOOST_REQUIRE_EQUAL(dst2.size().get(), bs);
+        dst2.flush().get();
+        BOOST_REQUIRE_EQUAL(dst2.stat().get().st_size, bs);
+
+        // The source's own size-changing operations (here, flush() trimming the speculative
+        // extension) wait for a clone from it, rather than truncating under it.
+        auto kernel_size = [&] (const char* name) {
+            struct stat st;
+            BOOST_REQUIRE_EQUAL(::stat((t.get_path() / name).c_str(), &st), 0);
+            return uint64_t(st.st_size);
+        };
+        BOOST_REQUIRE_GT(kernel_size("sloppy"), bs);
+        auto clone_fut = dst2.clone_range(sloppy, 0, bs, bs);
+        auto flush_fut = sloppy.flush();
+        // Both queues were idle, so the clone was dispatched before clone_range() returned,
+        // and without yielding it is still running: the flush must not have trimmed yet.
+        BOOST_REQUIRE_GT(kernel_size("sloppy"), bs);
+        flush_fut.get();
+        clone_fut.get();
+        BOOST_REQUIRE_EQUAL(sloppy.stat().get().st_size, bs);
+        BOOST_REQUIRE_EQUAL(dst2.size().get(), 2 * bs);
+    });
+}
+
 SEASTAR_TEST_CASE(test_file_stat_method_with_file) {
     return tmp_dir::do_with_thread([] (tmp_dir& t) {
         auto oflags = open_flags::rw | open_flags::create | open_flags::truncate;
@@ -1209,6 +1333,72 @@ public:
         BOOST_CHECK_EQUAL(_appends, _max_appends);
         return _file->close();
     }
+
+    // Checks that a clone from the file runs together with reads and other such clones,
+    // but not with writes or size-changing operations. Must run in a thread.
+    static void test_clone_source_ordering(tmp_dir& t) {
+        auto fd = file_desc::open((t.get_path() / "clone_source.tmp").native(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        // Make room for writes that don't change the file size.
+        fd.truncate(16 * _block_size);
+        auto f = seastar::testing::make_append_challenged_posix_file(fd, 1, false, {});
+
+        struct tracked_op {
+            bool started = false;
+            promise<> complete;
+            future<> done = make_ready_future<>();
+        };
+        auto start = [&] (tracked_op& op, opcode type) {
+            op.done = f->enqueue(type, 0, _block_size, [&op] {
+                op.started = true;
+                return op.complete.get_future();
+            });
+        };
+        auto finish = [] (tracked_op& op) {
+            op.complete.set_value();
+            op.done.get();
+        };
+        // An operation's completion is processed by the queue in a separate task.
+        auto wait_started = [] (tracked_op& op) {
+            for (int i = 0; i < 1000 && !op.started; ++i) {
+                yield().get();
+            }
+            BOOST_REQUIRE(op.started);
+        };
+
+        tracked_op write1, clone1, clone2, read, write2, clone3, truncate;
+        start(write1, opcode::write);
+        BOOST_REQUIRE(write1.started);
+        // The clones wait for the write.
+        start(clone1, opcode::clone_source);
+        start(clone2, opcode::clone_source);
+        BOOST_REQUIRE(!clone1.started);
+        finish(write1);
+        wait_started(clone1);
+        wait_started(clone2);
+        // Reads don't wait for the clones, but writes do.
+        start(read, opcode::read);
+        BOOST_REQUIRE(read.started);
+        start(write2, opcode::write);
+        BOOST_REQUIRE(!write2.started);
+        finish(clone1);
+        yield().get();
+        BOOST_REQUIRE(!write2.started);
+        finish(clone2);
+        // The read is still running, and doesn't hold up the write.
+        wait_started(write2);
+        finish(write2);
+        finish(read);
+        // Size-changing operations wait for a clone.
+        start(clone3, opcode::clone_source);
+        wait_started(clone3);
+        start(truncate, opcode::truncate);
+        yield().get();
+        BOOST_REQUIRE(!truncate.started);
+        finish(clone3);
+        wait_started(truncate);
+        finish(truncate);
+        f->close().get();
+    }
 };
 }
 
@@ -1257,6 +1447,7 @@ SEASTAR_TEST_CASE(test_append_challenged_posix_file_impl) {
         test_append_challenged_posix_file_concurrency(t, 0);
         test_append_challenged_posix_file_concurrency(t, 1);
         test_append_challenged_posix_file_flush(t);
+        seastar::testing::append_challenged_posix_file_test::test_clone_source_ordering(t);
     });
 }
 
