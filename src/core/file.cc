@@ -343,20 +343,19 @@ posix_file_impl::discard(uint64_t offset, uint64_t length) noexcept {
 future<>
 posix_file_impl::allocate(uint64_t position, uint64_t length) noexcept {
 #ifdef FALLOC_FL_ZERO_RANGE
-    // FALLOC_FL_ZERO_RANGE is fairly new, so don't fail if it's not supported.
-    static bool supported = true;
-    if (!supported) {
+    if (!_fs_info->preallocation_works) {
         co_return;
     }
     auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, position, length] () mutable {
-        auto ret = ::fallocate(_fd, FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE, position, length);
-        if (ret == -1 && errno == EOPNOTSUPP) {
-            ret = 0;
-            supported = false; // Racy, but harmless.  At most we issue an extra call or two.
-        }
-        return wrap_syscall<int>(ret);
+        return wrap_syscall<int>(::fallocate(_fd, FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE, position, length));
     });
+    if (sr.failed() && sr.error == EOPNOTSUPP) {
+        // Not all filesystems support FALLOC_FL_ZERO_RANGE, so don't fail if this
+        // one doesn't, and don't try again.
+        _fs_info->preallocation_works = false;
+        co_return;
+    }
     if (sr.failed()) {
         co_await coroutine::return_exception_ptr(sr.make_system_error_ptr());
     }
@@ -1381,6 +1380,9 @@ detect_fs_info(int fd, dev_t device_id, const struct statfs& sfs, std::optional<
         fsi.size_may_block = true;
         // NFSv4 sends a synchronous CLOSE RPC on the last close of a file.
         fsi.close_may_block = true;
+        // Placement is up to the server's filesystem, so preallocation on the
+        // client is meaningless (and usually unsupported).
+        fsi.preallocation_works = false;
         break;
     case internal::fs_magic::ext4:
         fsi.append_challenged = true;

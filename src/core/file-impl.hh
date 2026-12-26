@@ -87,6 +87,9 @@ struct fs_info {
     // close() may block even for a read-only file, so it must not run in the
     // reactor thread.
     bool close_may_block = false;
+    // allocate() should attempt preallocation; if false, it is a no-op. Cleared
+    // when the filesystem turns out not to support it.
+    bool preallocation_works = true;
     // Describes the regular files of a filesystem, so can be shared among them.
     // False for block devices and directories, which have their own fs_info.
     bool shareable = false;
