@@ -648,6 +648,22 @@ seastar::future<int> long_loop(int n) {
 }
 ```
 
+Checking for preemption on every iteration has a cost: besides the check itself, the compiler has to assume that anything can change when the coroutine yields, so it cannot optimize the loop well. When iterating over a range, use `seastar::coroutine::preemptible_for_each()` instead. It processes the elements in batches, and only yields between batches:
+
+```cpp
+#include <seastar/coroutine/preemptible_for_each.hh>
+
+seastar::future<> merge(std::map<int, int>& to, const std::map<int, int>& from) {
+    co_await seastar::coroutine::preemptible_for_each(from, [&] (const auto& entry) {
+        to[entry.first] += entry.second;
+    });
+}
+```
+
+The function must be synchronous. If processing an element involves waiting for a future, use a regular loop and `co_await` the future in its body; `co_await` already checks for preemption, even if the future is available.
+
+The range must not be modified in a way that invalidates its iterators while it is being iterated over, including by other fibers. The number of elements to process between preemption checks can be passed as an optional last parameter; reduce it if processing an element is expensive.
+
 ## Bypassing preemption checks in coroutines
 
 By default, `co_await`-ing a future performs a preemption check, and will suspend if the task quota is already depleted. However, in certain cases it might be useful to be able to assume that awaiting a ready future will not yield.
