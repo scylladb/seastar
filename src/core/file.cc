@@ -76,27 +76,6 @@ namespace seastar {
 
 namespace internal {
 
-struct alignments {
-    unsigned memory;
-    unsigned disk_read;
-    unsigned disk_write;
-    unsigned disk_overwrite;
-
-    // The kernel/FS ABIs that produce these values (BLKSSZGET, XFS_IOC_DIOINFO,
-    // statx dio_*_align, posix_memalign) all guarantee power-of-two alignments,
-    // and seastar's own I/O paths consume them via `x & (align - 1)` masking
-    // (e.g. computing the unaligned prefix of a read offset), which would
-    // silently produce wrong offsets for a non-power-of-two value.
-    // Returns *this for convenience.
-    const alignments& validated() const {
-        SEASTAR_ASSERT(std::has_single_bit(memory));
-        SEASTAR_ASSERT(std::has_single_bit(disk_read));
-        SEASTAR_ASSERT(std::has_single_bit(disk_write));
-        SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
-        return *this;
-    }
-};
-
 // Minimum memory alignment required by posix_memalign
 // Must be power of 2 and multiple of sizeof(void*) (8 bytes on 64-bit, 4 on 32-bit)
 // Since Linux 6.1, O_DIRECT buffer addresses can use DMA alignment (as low as 4 bytes for NVMe)
@@ -104,14 +83,22 @@ struct alignments {
 // requirement which is stricter on 64-bit systems (sizeof(void*) = 8 > 4)
 static constexpr unsigned min_memory_alignment = sizeof(void*);
 
-struct fs_info {
-    uint32_t block_size;
-    bool append_challenged;
-    unsigned append_concurrency;
-    bool fsync_is_exclusive;
-    nowait_mode nowait_works;
-    std::optional<alignments> align;
-};
+// The filesystems known to this shard, by device ID.
+static std::unordered_map<dev_t, lw_shared_ptr<fs_info>>& shard_fs_table() {
+    static thread_local std::unordered_map<dev_t, lw_shared_ptr<fs_info>> table;
+    return table;
+}
+
+// Returns this shard's fs_info for a filesystem, creating it from `fsi` if the
+// filesystem is not yet known to this shard.
+static lw_shared_ptr<fs_info> shard_fs_info(dev_t device_id, const fs_info& fsi) {
+    auto& table = shard_fs_table();
+    auto i = table.find(device_id);
+    if (i == table.end()) {
+        i = table.emplace(device_id, make_lw_shared<fs_info>(fsi)).first;
+    }
+    return i->second;
+}
 
 };
 
@@ -141,22 +128,8 @@ file_handle::to_file() && {
     return file(std::move(*_impl).to_file());
 }
 
-posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options, dev_t device_id, const internal::fs_info& fsi)
-        : _nowait_works(fsi.nowait_works)
-        , _durable(options.durable)
-        , _aio_fdatasync(engine().have_aio_fdatasync())
-        , _device_id(device_id)
-        , _io_queue(engine().get_io_queue(_device_id))
-        , _open_flags(f)
-        , _fd(fd)
-{
-    if (fsi.align.has_value()) {
-        _memory_dma_alignment = fsi.align->memory;
-        _disk_read_dma_alignment = fsi.align->disk_read;
-        _disk_write_dma_alignment = fsi.align->disk_write;
-        _disk_overwrite_dma_alignment = fsi.align->disk_overwrite;
-    }
-    configure_io_lengths();
+posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options, dev_t device_id, lw_shared_ptr<internal::fs_info> fsi)
+        : posix_file_impl(fd, f, nullptr, device_id, std::move(fsi), options.durable, engine().have_aio_fdatasync()) {
 }
 
 posix_file_impl::~posix_file_impl() {
@@ -165,7 +138,7 @@ posix_file_impl::~posix_file_impl() {
     }
     delete _refcount;
     if (_fd != -1) {
-        // Note: close() can be a blocking operation on NFS
+        // Note: close() can be a blocking operation on NFS; see close()
         ::close(_fd);
     }
 }
@@ -187,30 +160,28 @@ posix_file_impl::do_dup() {
         _refcount = new std::atomic<unsigned>(1u);
     }
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment,
-            _nowait_works, _durable, _aio_fdatasync);
+            *_fs_info, _durable, _aio_fdatasync);
     _refcount->fetch_add(1, std::memory_order_relaxed);
     return ret;
 }
 
 posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* refcount, dev_t device_id,
-        uint32_t memory_dma_alignment,
-        uint32_t disk_read_dma_alignment,
-        uint32_t disk_write_dma_alignment,
-        uint32_t disk_overwrite_dma_alignment,
-        nowait_mode nowait_works, bool durable, bool aio_fdatasync)
+        lw_shared_ptr<internal::fs_info> fsi, bool durable, bool aio_fdatasync)
         : _refcount(refcount)
-        , _nowait_works(nowait_works)
+        , _fs_info(std::move(fsi))
+        , _nowait_works(_fs_info->nowait_works)
         , _durable(durable)
         , _aio_fdatasync(aio_fdatasync)
         , _device_id(device_id)
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
         , _fd(fd) {
-    _memory_dma_alignment = memory_dma_alignment;
-    _disk_read_dma_alignment = disk_read_dma_alignment;
-    _disk_write_dma_alignment = disk_write_dma_alignment;
-    _disk_overwrite_dma_alignment = disk_overwrite_dma_alignment;
+    if (_fs_info->align) {
+        _memory_dma_alignment = _fs_info->align->memory;
+        _disk_read_dma_alignment = _fs_info->align->disk_read;
+        _disk_write_dma_alignment = _fs_info->align->disk_write;
+        _disk_overwrite_dma_alignment = _fs_info->align->disk_overwrite;
+    }
     configure_io_lengths();
 }
 
@@ -372,20 +343,19 @@ posix_file_impl::discard(uint64_t offset, uint64_t length) noexcept {
 future<>
 posix_file_impl::allocate(uint64_t position, uint64_t length) noexcept {
 #ifdef FALLOC_FL_ZERO_RANGE
-    // FALLOC_FL_ZERO_RANGE is fairly new, so don't fail if it's not supported.
-    static bool supported = true;
-    if (!supported) {
+    if (!_fs_info->preallocation_works) {
         co_return;
     }
     auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
             internal::thread_pool_submit_reason::file_operation, [this, position, length] () mutable {
-        auto ret = ::fallocate(_fd, FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE, position, length);
-        if (ret == -1 && errno == EOPNOTSUPP) {
-            ret = 0;
-            supported = false; // Racy, but harmless.  At most we issue an extra call or two.
-        }
-        return wrap_syscall<int>(ret);
+        return wrap_syscall<int>(::fallocate(_fd, FALLOC_FL_ZERO_RANGE|FALLOC_FL_KEEP_SIZE, position, length));
     });
+    if (sr.failed() && sr.error == EOPNOTSUPP) {
+        // Not all filesystems support FALLOC_FL_ZERO_RANGE, so don't fail if this
+        // one doesn't, and don't try again.
+        _fs_info->preallocation_works = false;
+        co_return;
+    }
     if (sr.failed()) {
         co_await coroutine::return_exception_ptr(sr.make_system_error_ptr());
     }
@@ -409,11 +379,18 @@ posix_file_impl::mmap(size_t length, mmap_prot prot, mmap_private priv, size_t o
 
 future<uint64_t>
 posix_file_impl::size() noexcept {
-    auto r = ::lseek(_fd, 0, SEEK_END);
-    if (r == -1) {
-        return make_exception_future<uint64_t>(std::system_error(errno, std::system_category()));
+    auto get_size = [fd = _fd] () noexcept {
+        auto r = ::lseek(fd, 0, SEEK_END);
+        return wrap_syscall(r == -1 ? -1 : 0, uint64_t(r));
+    };
+    auto sr = _fs_info->size_may_block
+            ? co_await engine()._thread_pool->submit<syscall_result_extra<uint64_t>>(
+                    internal::thread_pool_submit_reason::file_operation, get_size)
+            : get_size();
+    if (sr.failed()) {
+        co_return coroutine::exception(sr.make_system_error_ptr());
     }
-    return make_ready_future<uint64_t>(r);
+    co_return sr.extra;
 }
 
 future<>
@@ -431,7 +408,9 @@ posix_file_impl::close() noexcept {
     delete _refcount;
     _refcount = nullptr;
     auto closed = make_ready_future<syscall_result<int>>(0, 0);
-    if ((_open_flags & open_flags_mode_mask) == open_flags::ro) {
+    // Closing a writable file may flush or commit data; closing a read-only
+    // file is cheap unless the filesystem says otherwise.
+    if ((_open_flags & open_flags_mode_mask) == open_flags::ro && !_fs_info->close_may_block) {
         closed = futurize_invoke([fd] () noexcept {
             return wrap_syscall<int>(::close(fd));
         });
@@ -821,10 +800,10 @@ blockdev_file_impl::dup() {
     return posix_file_impl::do_dup<blockdev_file_impl>();
 }
 
-append_challenged_posix_file_impl::append_challenged_posix_file_impl(int fd, open_flags f, file_open_options options, const internal::fs_info& fsi, dev_t device_id)
+append_challenged_posix_file_impl::append_challenged_posix_file_impl(int fd, open_flags f, file_open_options options, lw_shared_ptr<internal::fs_info> fsi, dev_t device_id)
         : posix_file_impl(fd, f, options, device_id, fsi)
-        , _max_size_changing_ops(fsi.append_concurrency)
-        , _fsync_is_exclusive(fsi.fsync_is_exclusive)
+        , _max_size_changing_ops(fsi->append_concurrency)
+        , _fsync_is_exclusive(fsi->fsync_is_exclusive)
         , _sloppy_size(options.sloppy_size)
         , _sloppy_size_hint(align_up<uint64_t>(options.sloppy_size_hint, _disk_write_dma_alignment))
 {
@@ -1154,7 +1133,7 @@ template <typename FileImpl>
 std::unique_ptr<seastar::file_handle_impl>
 posix_file_handle_impl<FileImpl>::clone() const {
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _fs_info, _durable, _aio_fdatasync);
     if (_refcount) {
         _refcount->fetch_add(1, std::memory_order_relaxed);
     }
@@ -1164,8 +1143,13 @@ posix_file_handle_impl<FileImpl>::clone() const {
 template <typename FileImpl>
 shared_ptr<file_impl>
 posix_file_handle_impl<FileImpl>::to_file() && {
+    // Detecting the filesystem's properties can block, so rely on the copy made by
+    // the originating shard if this shard doesn't know the filesystem.
+    auto fsi = _fs_info.shareable
+            ? internal::shard_fs_info(_device_id, _fs_info)
+            : make_lw_shared<internal::fs_info>(_fs_info);
     auto ret = ::seastar::make_shared<FileImpl>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            std::move(fsi), _durable, _aio_fdatasync);
     _fd = -1;
     _refcount = nullptr;
     return ret;
@@ -1312,6 +1296,13 @@ internal::alignments filesystem_alignments(
             align.disk_write = std::max<unsigned>(da.d_miniosz, block_size);
             align.disk_overwrite = xfs_with_relaxed_overwrite_alignment ? da.d_miniosz : align.disk_write;
         }
+    } else if (fs_type == internal::fs_magic::nfs) {
+        // NFS direct I/O has no offset or length alignment requirements.
+        // f_bsize reports the negotiated wsize (typically 1MiB), which would
+        // inflate every read and pad every final write to that size.
+        align.disk_read = 1;
+        align.disk_write = 1;
+        align.disk_overwrite = 1;
     }
 
     // Common: apply physical_block_size override for all filesystems
@@ -1365,6 +1356,66 @@ blkdev_alignments(int fd, dev_t device_id) {
     }.validated();
 }
 
+// Detects the properties of the filesystem that a regular file resides on. Can block.
+internal::fs_info
+detect_fs_info(int fd, dev_t device_id, const struct statfs& sfs, std::optional<bool> aio_nowait_works) {
+    internal::fs_info fsi;
+    fsi.block_size = sfs.f_bsize;
+    bool fs_nowait_works = false;
+    switch (sfs.f_type) {
+    case internal::fs_magic::xfs:
+        fsi.append_challenged = true;
+        static auto xc = xfs_concurrency_from_kernel_version();
+        fsi.append_concurrency = xc;
+        fsi.fsync_is_exclusive = true;
+        fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
+        break;
+    case internal::fs_magic::nfs:
+        fsi.append_challenged = false;
+        fsi.append_concurrency = 0;
+        fsi.fsync_is_exclusive = false;
+        // NFS does not set FMODE_NOWAIT (except, since 7.2, on read-only
+        // NFSv3 files), so RWF_NOWAIT fails with EOPNOTSUPP under linux-aio.
+        fs_nowait_works = false;
+        // lseek(SEEK_END) revalidates the size of O_DIRECT files with the server.
+        fsi.size_may_block = true;
+        // NFSv4 sends a synchronous CLOSE RPC on the last close of a file.
+        fsi.close_may_block = true;
+        // Placement is up to the server's filesystem, so preallocation on the
+        // client is meaningless (and usually unsupported).
+        fsi.preallocation_works = false;
+        break;
+    case internal::fs_magic::ext4:
+        fsi.append_challenged = true;
+        fsi.append_concurrency = 0;
+        fsi.fsync_is_exclusive = false;
+        fs_nowait_works = internal::kernel_uname().whitelisted({"5.5"});
+        break;
+    case internal::fs_magic::btrfs:
+        fsi.append_challenged = true;
+        fsi.append_concurrency = 0;
+        fsi.fsync_is_exclusive = true;
+        fs_nowait_works = internal::kernel_uname().whitelisted({"5.9"});
+        break;
+    case internal::fs_magic::tmpfs:
+    case internal::fs_magic::fuse:
+    case internal::fs_magic::hugetlbfs:
+        fsi.append_challenged = false;
+        fsi.append_concurrency = 999;
+        fsi.fsync_is_exclusive = false;
+        break;
+    default:
+        fsi.append_challenged = true;
+        fsi.append_concurrency = 0;
+        fsi.fsync_is_exclusive = true;
+    }
+
+    fsi.nowait_works = filesystem_nowait_mode(fs_nowait_works, aio_nowait_works);
+    fsi.align = filesystem_alignments(fd, device_id, fsi.block_size, sfs.f_type);
+    fsi.shareable = true;
+    return fsi;
+}
+
 } // anonymous namespace
 
 future<shared_ptr<file_impl>>
@@ -1372,11 +1423,11 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
     if (S_ISBLK(st.st_mode)) {
         try {
             auto align = blkdev_alignments(fd, st.st_rdev);
-            internal::fs_info fsi;
-            fsi.block_size = align.disk_read; // use logical_block_size for block_size
-            fsi.nowait_works = blockdev_nowait_works(st.st_rdev) ? nowait_mode::yes : nowait_mode::no;
-            fsi.align = align;
-            return make_ready_future<shared_ptr<file_impl>>(make_shared<blockdev_file_impl>(fd, open_flags(flags), options, fsi, st.st_rdev));
+            auto fsi = make_lw_shared<internal::fs_info>();
+            fsi->block_size = align.disk_read; // use logical_block_size for block_size
+            fsi->nowait_works = blockdev_nowait_works(st.st_rdev) ? nowait_mode::yes : nowait_mode::no;
+            fsi->align = align;
+            return make_ready_future<shared_ptr<file_impl>>(make_shared<blockdev_file_impl>(fd, open_flags(flags), options, std::move(fsi), st.st_rdev));
         } catch (...) {
             return make_exception_future<shared_ptr<file_impl>>(std::current_exception());
         }
@@ -1385,70 +1436,27 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
     if (S_ISDIR(st.st_mode)) {
         // Directories don't care about block size, so we need not
         // query it here. Just provide something reasonable.
-        internal::fs_info fsi;
-        fsi.block_size = 4096;
-        fsi.nowait_works = nowait_mode::no;
-        return make_ready_future<shared_ptr<file_impl>>(make_shared<posix_file_real_impl>(fd, open_flags(flags), options, fsi, st.st_dev));
+        auto fsi = make_lw_shared<internal::fs_info>();
+        fsi->block_size = 4096;
+        fsi->nowait_works = nowait_mode::no;
+        return make_ready_future<shared_ptr<file_impl>>(make_shared<posix_file_real_impl>(fd, open_flags(flags), options, std::move(fsi), st.st_dev));
     }
 
     auto st_dev = st.st_dev;
-    static thread_local std::unordered_map<decltype(st_dev), internal::fs_info> s_fstype;
+    auto& fs_table = internal::shard_fs_table();
 
-    auto i = s_fstype.find(st_dev);
-    if (i == s_fstype.end()) [[unlikely]] {
+    auto i = fs_table.find(st_dev);
+    if (i == fs_table.end()) [[unlikely]] {
         return engine().fstatfs(fd).then([fd, options = std::move(options), flags, st = std::move(st)] (struct statfs sfs) {
-            internal::fs_info fsi;
-            fsi.block_size = sfs.f_bsize;
-            bool fs_nowait_works = false;
-            switch (sfs.f_type) {
-            case internal::fs_magic::xfs:
-                fsi.append_challenged = true;
-                static auto xc = xfs_concurrency_from_kernel_version();
-                fsi.append_concurrency = xc;
-                fsi.fsync_is_exclusive = true;
-                fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
-                break;
-            case internal::fs_magic::nfs:
-                fsi.append_challenged = false;
-                fsi.append_concurrency = 0;
-                fsi.fsync_is_exclusive = false;
-                fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
-                break;
-            case internal::fs_magic::ext4:
-                fsi.append_challenged = true;
-                fsi.append_concurrency = 0;
-                fsi.fsync_is_exclusive = false;
-                fs_nowait_works = internal::kernel_uname().whitelisted({"5.5"});
-                break;
-            case internal::fs_magic::btrfs:
-                fsi.append_challenged = true;
-                fsi.append_concurrency = 0;
-                fsi.fsync_is_exclusive = true;
-                fs_nowait_works = internal::kernel_uname().whitelisted({"5.9"});
-                break;
-            case internal::fs_magic::tmpfs:
-            case internal::fs_magic::fuse:
-            case internal::fs_magic::hugetlbfs:
-                fsi.append_challenged = false;
-                fsi.append_concurrency = 999;
-                fsi.fsync_is_exclusive = false;
-                break;
-            default:
-                fsi.append_challenged = true;
-                fsi.append_concurrency = 0;
-                fsi.fsync_is_exclusive = true;
-            }
-
-            fsi.nowait_works = filesystem_nowait_mode(fs_nowait_works, engine()._cfg.aio_nowait_works);
-            fsi.align = filesystem_alignments(fd, st.st_dev, fsi.block_size, sfs.f_type);
-            s_fstype.insert(std::make_pair(st.st_dev, std::move(fsi)));
+            auto fsi = detect_fs_info(fd, st.st_dev, sfs, engine()._cfg.aio_nowait_works);
+            internal::shard_fs_info(st.st_dev, fsi);
             return make_file_impl(fd, std::move(options), flags, std::move(st));
         });
     }
 
     try {
-        const internal::fs_info& fsi = i->second;
-        if (!fsi.append_challenged || options.append_is_unlikely || ((flags & O_ACCMODE) == O_RDONLY)) {
+        const auto& fsi = i->second;
+        if (!fsi->append_challenged || options.append_is_unlikely || ((flags & O_ACCMODE) == O_RDONLY)) {
             return make_ready_future<shared_ptr<file_impl>>(make_shared<posix_file_real_impl>(fd, open_flags(flags), std::move(options), fsi, st_dev));
         }
         return make_ready_future<shared_ptr<file_impl>>(make_shared<append_challenged_posix_file_impl>(fd, open_flags(flags), std::move(options), fsi, st_dev));
@@ -1725,18 +1733,16 @@ namespace testing {
 
 shared_ptr<append_challenged_posix_file_impl>
 make_append_challenged_posix_file(file_desc& fd, unsigned concurrency, bool fsync_is_exclusive, std::optional<size_t> sloppy_size) {
-    internal::fs_info fsi {
-        .block_size = 4096,
-        .append_challenged = true,
-        .append_concurrency = concurrency,
-        .fsync_is_exclusive = fsync_is_exclusive,
-        .nowait_works = nowait_mode::yes,
-        .align = std::nullopt,
-    };
+    auto fsi = make_lw_shared<internal::fs_info>();
+    fsi->block_size = 4096;
+    fsi->append_challenged = true;
+    fsi->append_concurrency = concurrency;
+    fsi->fsync_is_exclusive = fsync_is_exclusive;
+    fsi->nowait_works = nowait_mode::yes;
     // device number can be any value, reactor would just pick "fallback" queue
     // that will be unused anyway, because no real IO is supposed to happen
     constexpr dev_t dev = 0;
-    return make_shared<append_challenged_posix_file_impl>(fd.get(), open_flags::rw, file_open_options{}, fsi, dev);
+    return make_shared<append_challenged_posix_file_impl>(fd.get(), open_flags::rw, file_open_options{}, std::move(fsi), dev);
 }
 
 }
