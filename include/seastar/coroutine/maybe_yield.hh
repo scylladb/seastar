@@ -55,6 +55,10 @@ struct maybe_yield_awaiter final {
 /// It should be used in long loops that do not contain other `co_await`
 /// calls.
 ///
+/// Calling `maybe_yield()` for each element prevents the compiler from
+/// optimizing the loop well. When iterating over a range, prefer
+/// \ref preemptible_for_each(), which checks for preemption once per batch of elements.
+///
 /// Example
 ///
 /// ```

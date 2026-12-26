@@ -155,6 +155,7 @@ module;
 #include <seastar/coroutine/generator.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/coroutine/preemptible_for_each.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/try_future.hh>
 
@@ -603,6 +604,7 @@ using seastar::coroutine::lambda;
 using seastar::coroutine::maybe_yield;
 using seastar::coroutine::operator co_await;
 using seastar::coroutine::parallel_for_each;
+using seastar::coroutine::preemptible_for_each;
 using seastar::coroutine::return_exception;
 using seastar::coroutine::return_exception_ptr;
 using seastar::coroutine::switch_to;
