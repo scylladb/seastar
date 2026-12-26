@@ -1240,8 +1240,15 @@ public:
         return make_ready_future<size_t>(rlen);
     }
 
+    static lw_shared_ptr<internal::fs_info> make_fs_info() {
+        auto fsi = make_lw_shared<internal::fs_info>();
+        fsi->nowait_works = nowait_mode::yes;
+        fsi->align = internal::alignments{block_size, block_size, block_size, block_size};
+        return fsi;
+    }
+
     test_posix_file_impl(const temporary_buffer<char>& d)
-        : posix_file_impl(0, {}, nullptr, 0, block_size, block_size, block_size, block_size, nowait_mode::yes, true, true)
+        : posix_file_impl(0, {}, nullptr, 0, make_fs_info(), true, true)
         , _data(d)
     {}
 };
