@@ -82,6 +82,8 @@ struct fs_info {
     bool fsync_is_exclusive = false;
     nowait_mode nowait_works = nowait_mode::no;
     std::optional<alignments> align;
+    // lseek(SEEK_END) may block, so it must not run in the reactor thread.
+    bool size_may_block = false;
     // Describes the regular files of a filesystem, so can be shared among them.
     // False for block devices and directories, which have their own fs_info.
     bool shareable = false;

@@ -380,11 +380,18 @@ posix_file_impl::mmap(size_t length, mmap_prot prot, mmap_private priv, size_t o
 
 future<uint64_t>
 posix_file_impl::size() noexcept {
-    auto r = ::lseek(_fd, 0, SEEK_END);
-    if (r == -1) {
-        return make_exception_future<uint64_t>(std::system_error(errno, std::system_category()));
+    auto get_size = [fd = _fd] () noexcept {
+        auto r = ::lseek(fd, 0, SEEK_END);
+        return wrap_syscall(r == -1 ? -1 : 0, uint64_t(r));
+    };
+    auto sr = _fs_info->size_may_block
+            ? co_await engine()._thread_pool->submit<syscall_result_extra<uint64_t>>(
+                    internal::thread_pool_submit_reason::file_operation, get_size)
+            : get_size();
+    if (sr.failed()) {
+        co_return coroutine::exception(sr.make_system_error_ptr());
     }
-    return make_ready_future<uint64_t>(r);
+    co_return sr.extra;
 }
 
 future<>
@@ -1368,6 +1375,8 @@ detect_fs_info(int fd, dev_t device_id, const struct statfs& sfs, std::optional<
         // NFS does not set FMODE_NOWAIT (except, since 7.2, on read-only
         // NFSv3 files), so RWF_NOWAIT fails with EOPNOTSUPP under linux-aio.
         fs_nowait_works = false;
+        // lseek(SEEK_END) revalidates the size of O_DIRECT files with the server.
+        fsi.size_may_block = true;
         break;
     case internal::fs_magic::ext4:
         fsi.append_challenged = true;
