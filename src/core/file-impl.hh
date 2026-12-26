@@ -84,6 +84,9 @@ struct fs_info {
     std::optional<alignments> align;
     // lseek(SEEK_END) may block, so it must not run in the reactor thread.
     bool size_may_block = false;
+    // close() may block even for a read-only file, so it must not run in the
+    // reactor thread.
+    bool close_may_block = false;
     // Describes the regular files of a filesystem, so can be shared among them.
     // False for block devices and directories, which have their own fs_info.
     bool shareable = false;

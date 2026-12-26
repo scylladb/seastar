@@ -138,7 +138,7 @@ posix_file_impl::~posix_file_impl() {
     }
     delete _refcount;
     if (_fd != -1) {
-        // Note: close() can be a blocking operation on NFS
+        // Note: close() can be a blocking operation on NFS; see close()
         ::close(_fd);
     }
 }
@@ -409,7 +409,9 @@ posix_file_impl::close() noexcept {
     delete _refcount;
     _refcount = nullptr;
     auto closed = make_ready_future<syscall_result<int>>(0, 0);
-    if ((_open_flags & open_flags_mode_mask) == open_flags::ro) {
+    // Closing a writable file may flush or commit data; closing a read-only
+    // file is cheap unless the filesystem says otherwise.
+    if ((_open_flags & open_flags_mode_mask) == open_flags::ro && !_fs_info->close_may_block) {
         closed = futurize_invoke([fd] () noexcept {
             return wrap_syscall<int>(::close(fd));
         });
@@ -1377,6 +1379,8 @@ detect_fs_info(int fd, dev_t device_id, const struct statfs& sfs, std::optional<
         fs_nowait_works = false;
         // lseek(SEEK_END) revalidates the size of O_DIRECT files with the server.
         fsi.size_may_block = true;
+        // NFSv4 sends a synchronous CLOSE RPC on the last close of a file.
+        fsi.close_may_block = true;
         break;
     case internal::fs_magic::ext4:
         fsi.append_challenged = true;
