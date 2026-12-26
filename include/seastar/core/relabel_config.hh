@@ -83,6 +83,9 @@ public:
  *   keep - enable the metrics
  *   drop - disable the metrics
  *   drop_label  - remove the target label
+ *   aggregate_labels - aggregate the metrics by aggregate_labels, or don't aggregate them
+ *                      if it is empty. Takes precedence over the labels a metric was
+ *                      registered to be aggregated by and over metric_family_config.
  *
  * source_labels - a list of source labels, the labels are concatenated
  *                 with the separator and and the combine value is match to the regex.
@@ -92,16 +95,18 @@ public:
  *                 match the concatenated labels.
  * action        - The action to perform when there is a match.
  * separator     - separator to use when concatenating the labels.
+ * aggregate_labels - the labels to aggregate by, for the aggregate_labels action.
  *
  */
 struct relabel_config {
-    enum class relabel_action {skip_when_empty, report_when_empty, replace, keep, drop, drop_label};
+    enum class relabel_action {skip_when_empty, report_when_empty, replace, keep, drop, drop_label, aggregate_labels};
     std::vector<std::string> source_labels;
     std::string target_label;
     std::string replacement = "${1}";
     relabel_config_regex expr = "(.*)";
     relabel_action action = relabel_action::replace;
     std::string separator = ";";
+    std::vector<std::string> aggregate_labels;
 };
 
 /*!
