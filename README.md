@@ -11,9 +11,11 @@ on modern multi-core hardware. It powers [ScyllaDB](https://github.com/scylladb/
 [Redpanda](https://www.redpanda.com/), [Ceph Crimson](https://github.com/ceph/ceph)
 and other demanding systems.
 
-Seastar is written in modern C++, and supports C++23 and C++26.
+Seastar supports C++23 and C++26 on Linux. Use one of the two most recent
+major releases of GCC or Clang.
 
-To build Seastar and use it in your own project, see [BUILD.md](./BUILD.md).
+See [BUILD.md](./BUILD.md#build-requirements) for dependencies, build
+instructions, and examples of using Seastar in your project.
 
 Philosophy
 ----------
