@@ -26,7 +26,6 @@
 
 #include <seastar/core/internal/fmt.hh>
 
-#include <boost/any.hpp>
 #include <boost/intrusive/list.hpp>
 
 #include <string>
@@ -36,6 +35,12 @@
 #include <optional>
 #include <set>
 #include <memory>
+
+namespace boost {
+
+class any;
+
+}
 
 /// \defgroup program-options Program Options
 ///
