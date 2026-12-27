@@ -29,12 +29,12 @@
 #include <string>
 #include <any>
 #include <boost/intrusive/slist.hpp>
+#include <seastar/util/internal/hash_combine.hh>
 #include <seastar/util/variant_utils.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/simple-stream.hh>
 #include <seastar/core/lowres_clock.hh>
-#include <boost/functional/hash.hpp>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/semaphore.hh>
 
@@ -478,7 +478,7 @@ template<>
 struct hash<seastar::rpc::connection_id> {
     size_t operator()(const seastar::rpc::connection_id& id) const {
         size_t h = 0;
-        boost::hash_combine(h, std::hash<uint64_t>{}(id.id()));
+        seastar::internal::hash_combine(h, std::hash<uint64_t>{}(id.id()));
         return h;
     }
 };

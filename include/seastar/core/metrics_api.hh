@@ -24,7 +24,7 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sharded.hh>
-#include <boost/functional/hash.hpp>
+#include <seastar/util/internal/hash_combine.hh>
 
 #include <deque>
 #include <set>
@@ -55,7 +55,7 @@ struct hash<seastar::metrics::impl::labels_type> {
     result_type operator()(argument_type const& s) const {
         result_type h = 0;
         for (auto&& i : s) {
-            boost::hash_combine(h, std::hash<seastar::sstring>{}(i.second));
+            seastar::internal::hash_combine(h, std::hash<seastar::sstring>{}(i.second));
         }
         return h;
     }
@@ -161,7 +161,7 @@ struct hash<seastar::metrics::impl::metric_id>
     {
         result_type const h1 ( std::hash<seastar::sstring>{}(s.group_name()) );
         result_type const h2 ( std::hash<seastar::sstring>{}(s.instance_id()) );
-        return h1 ^ (h2 << 1); // or use boost::hash_combine
+        return h1 ^ (h2 << 1);
     }
 };
 
