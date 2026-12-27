@@ -19,6 +19,10 @@
 # git must have a usable signing key (see user.signingKey and gpg.format in
 # git-config(1)). The individual commits of a merged pull request are left
 # as their author made them.
+#
+# The commits of the pull request must be signed too. Cherry-picking and
+# squashing discard the original signatures, so they are verified (by
+# github, which knows the signers' public keys) before anything is merged.
 
 set -e
 
@@ -105,6 +109,37 @@ USER_NAME="$(do_curl -s "https://api.github.com/users/$PR_LOGIN" | jq -r .name)"
 echo "$USER_NAME"
 
 git fetch "$REMOTE" "pull/$PR_NUM/head"
+
+# Check that github was able to verify the signatures of all the commits in
+# the pull request, and that these are the commits that we fetched.
+check_signatures() {
+    local page=1 commits="[]" data unverified
+    while true; do
+        data="$(do_curl -s "$PR_PREFIX/$PR_NUM/commits?per_page=100&page=$page")"
+        if ! jq -e 'type == "array"' <<< "$data" > /dev/null; then
+            echo "Failed to list the commits of PR #$PR_NUM: $(jq -r '.message?' <<< "$data")"
+            return 1
+        fi
+        commits="$(jq -s 'add' <<< "$commits$data")"
+        [[ "$(jq length <<< "$data")" == 100 ]] || break
+        page=$((page + 1))
+    done
+    # Also guards against github truncating the list (it stops at 250 commits)
+    if ! jq -e --arg head "$(git rev-parse FETCH_HEAD)" 'any(.[]; .sha == $head)' <<< "$commits" > /dev/null; then
+        echo "The commits listed by github do not include the fetched head. Was the pull request just updated?"
+        return 1
+    fi
+    unverified="$(jq -r '.[] | select(.commit.verification.verified != true)
+        | "    \(.sha[:10]) \(.commit.message | split("\n")[0]) (\(.commit.verification.reason))"' <<< "$commits")"
+    if [[ -n "$unverified" ]]; then
+        echo "PR #$PR_NUM has commits without a verified signature:"
+        echo "$unverified"
+        return 1
+    fi
+}
+
+echo "Verifying commit signatures..."
+check_signatures || exit 1
 
 nr_commits=$(git log --pretty=oneline HEAD..FETCH_HEAD | wc -l)
 
