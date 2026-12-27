@@ -22,28 +22,54 @@
 #pragma once
 
 #include <algorithm>
-#include <boost/endian/conversion.hpp>
+#include <bit>
+#include <type_traits>
+#include <utility>
 #include <seastar/core/unaligned.hh>
 
 namespace seastar {
 
+namespace internal {
+
+static_assert(std::endian::native == std::endian::little || std::endian::native == std::endian::big,
+        "mixed-endian platforms are not supported");
+
+// Types whose byte order can be converted. This doesn't depend on whether a
+// particular conversion needs a swap, so that the set of supported types is the
+// same on all platforms.
+template <typename T>
+concept byte_order_convertible = std::is_scoped_enum_v<T> || requires (T x) { std::byteswap(x); };
+
+// Converts between the native byte order and Order, in either direction.
+template <std::endian Order, byte_order_convertible T>
+constexpr T convert_byte_order(T x) noexcept {
+    if constexpr (Order == std::endian::native) {
+        return x;
+    } else if constexpr (std::is_scoped_enum_v<T>) {
+        return static_cast<T>(std::byteswap(std::to_underlying(x)));
+    } else {
+        return std::byteswap(x);
+    }
+}
+
+}
 
 template <typename T>
 inline T cpu_to_le(T x) noexcept {
-  return boost::endian::native_to_little(x);
+  return internal::convert_byte_order<std::endian::little>(x);
 }
 template <typename T>
 inline T le_to_cpu(T x) noexcept {
-  return boost::endian::little_to_native(x);
+  return internal::convert_byte_order<std::endian::little>(x);
 }
 
 template <typename T>
 inline T cpu_to_be(T x) noexcept {
-  return boost::endian::native_to_big(x);
+  return internal::convert_byte_order<std::endian::big>(x);
 }
 template <typename T>
 inline T be_to_cpu(T x) noexcept {
-  return boost::endian::big_to_native(x);
+  return internal::convert_byte_order<std::endian::big>(x);
 }
 
 template <typename T>
