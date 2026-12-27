@@ -22,6 +22,7 @@
 
 #include <seastar/core/fstream.hh>
 #include <seastar/core/internal/buffer_allocator.hh>
+#include <seastar/core/internal/pollable_fd.hh>
 #include <seastar/core/io_queue.hh>
 #include <seastar/core/polymorphic_temporary_buffer.hh>
 #include <seastar/core/reactor.hh>
