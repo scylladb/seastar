@@ -58,13 +58,15 @@
 #include <seastar/util/eclipse.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/noncopyable_function.hh>
-#include "internal/pollable_fd.hh"
 
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 #include <unistd.h>
@@ -103,6 +105,8 @@ namespace seastar {
 
 class thread_pool;
 class smp;
+class pollable_fd;
+class pollable_fd_state;
 
 class reactor_backend_selector;
 
@@ -354,7 +358,9 @@ private:
     idle_cpu_handler _idle_cpu_handler{ [] (work_waiting_on_reactor) {return idle_cpu_handler_result::no_more_work;} };
     std::unique_ptr<network_stack> _network_stack;
     lowres_clock::time_point _lowres_next_timeout = lowres_clock::time_point::max();
-    std::optional<pollable_fd> _aio_eventfd;
+    // Points to a local variable of do_run(). Null if the reactor polls for AIO
+    // completions, or isn't running.
+    pollable_fd* _aio_eventfd = nullptr;
     static constexpr unsigned loads_size = 5;
     timer<lowres_clock> _load_timer;
     circular_buffer<double> _loads;
@@ -531,9 +537,7 @@ public:
     future<connected_socket> connect(socket_address, socket_address, transport proto = transport::TCP);
 
     [[deprecated("Internal reactor function, consider using seastar::listen()")]]
-    pollable_fd posix_listen(socket_address sa, listen_options opts = {}) {
-        return internal::posix_listen(sa, opts);
-    }
+    pollable_fd posix_listen(socket_address sa, listen_options opts = {});
 
     // FIXME: reuseport currently leads to heavy load imbalance.
     // Until we fix that, just disable it unconditionally.
@@ -545,9 +549,7 @@ public:
     pollable_fd make_pollable_fd(socket_address sa, int proto);
 
     [[deprecated("Internal reactor function, consider using seastar::connect)")]]
-    future<> posix_connect(pollable_fd pfd, socket_address sa, socket_address local) {
-        return internal::posix_connect(std::move(pfd), sa, local);
-    }
+    future<> posix_connect(pollable_fd pfd, socket_address sa, socket_address local);
 
 #if SEASTAR_API_LEVEL < 9
     future<> send_all(pollable_fd_state& fd, const void* buffer, size_t size);

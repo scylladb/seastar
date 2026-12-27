@@ -138,6 +138,7 @@
 #include <seastar/core/internal/buffer_allocator.hh>
 #include <seastar/core/disk_params.hh>
 #include <seastar/core/internal/io_desc.hh>
+#include <seastar/core/internal/pollable_fd.hh>
 #include <seastar/core/internal/uname.hh>
 #include <seastar/core/internal/stall_detector.hh>
 #include <seastar/core/internal/run_in_background.hh>
@@ -1657,10 +1658,6 @@ void reactor::configure(const reactor_options& opts) {
     csdc.stall_detector_reports_per_minute = opts.blocked_reactor_reports_per_minute.get_value();
     csdc.oneline = opts.blocked_reactor_report_format_oneline.get_value();
     _cpu_stall_detector->update_config(csdc);
-
-    if (_cfg.no_poll_aio) {
-        _aio_eventfd = pollable_fd(file_desc::eventfd(0, 0));
-    }
 }
 
 namespace internal {
@@ -1767,6 +1764,14 @@ void pollable_fd::shutdown(int how, shutdown_kernel_only kernel_only) {
         _s->shutdown_mask |= posix::shutdown_mask(how);
     }
     _s->shutdown(how);
+}
+
+pollable_fd reactor::posix_listen(socket_address sa, listen_options opts) {
+    return internal::posix_listen(sa, opts);
+}
+
+future<> reactor::posix_connect(pollable_fd pfd, socket_address sa, socket_address local) {
+    return internal::posix_connect(std::move(pfd), sa, local);
 }
 
 pollable_fd
@@ -3375,6 +3380,14 @@ int reactor::do_run() {
     auto signal_stack = install_signal_handler_stack();
 
     register_metrics();
+
+    // Declared before the pollers, which use it, so that it's destroyed after them.
+    std::optional<pollable_fd> aio_eventfd;
+    if (_cfg.no_poll_aio) {
+        aio_eventfd.emplace(file_desc::eventfd(0, 0));
+        _aio_eventfd = &*aio_eventfd;
+    }
+    auto reset_aio_eventfd = defer([this] () noexcept { _aio_eventfd = nullptr; });
 
     // The order in which we execute the pollers is very important for performance.
     //
