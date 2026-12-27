@@ -27,6 +27,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/util/assert.hh>
+#include <seastar/util/internal/hash_combine.hh>
 #include <seastar/util/is_smart_ptr.hh>
 #include <seastar/util/log.hh>
 #include <seastar/core/deleter.hh>
@@ -1025,7 +1026,7 @@ template<>
 struct hash<seastar::rpc::streaming_domain_type> {
     size_t operator()(const seastar::rpc::streaming_domain_type& domain) const {
         size_t h = 0;
-        boost::hash_combine(h, std::hash<uint64_t>{}(domain._id));
+        seastar::internal::hash_combine(h, std::hash<uint64_t>{}(domain._id));
         return h;
     }
 };

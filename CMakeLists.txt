@@ -730,6 +730,7 @@ add_library (seastar
   include/seastar/util/eclipse.hh
   include/seastar/util/function_input_iterator.hh
   include/seastar/util/indirect.hh
+  include/seastar/util/internal/hash_combine.hh
   include/seastar/util/is_smart_ptr.hh
   include/seastar/util/lazy.hh
   include/seastar/util/log-cli.hh
