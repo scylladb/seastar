@@ -1,0 +1,91 @@
+# Shoal version 1, as changes to version 2. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+248,253c
+    return cmd.run(db, req);
+.
+246c
+        return wrong_arguments(name);
+.
+239,240c
+        return error_reply(fmt::format("unknown command '{}'", req[0]));
+.
+235,236c
+sstring execute(store& db, const request& req) {
+    std::string name(req[0]);
+    std::ranges::transform(name, name.begin(), [] (unsigned char c) {
+        return std::tolower(c);
+    });
+.
+221,228c
+    {"ping", {-1, ping}},
+    {"echo", {2, echo}},
+    {"get", {2, get}},
+    {"set", {3, set}},
+    {"del", {-2, del}},
+    {"exists", {-2, exists}},
+.
+215,217c
+    sstring (*run)(store&, const request&);
+.
+210,212c
+// executes it.
+.
+76,205c
+// end snippet: commands
+.
+20,27c
+// snippet: commands
+.
+18a
+// end snippet: wrong-arguments
+.
+14a
+// snippet: wrong-arguments
+.
+11d
+8,9d
+3,4d
+=== change commands.hh
+12,13c
+// Executes a request on the store, and returns the reply to send.
+sstring execute(store& db, const request& req);
+.
+5d
+=== change main.cc
+100a
+// end snippet: main
+.
+83a
+// snippet: main
+.
+55c
+    // Version 1 keeps all its data on shard 0, so it serves every client
+.
+35c
+            co_await out.write(execute(db, *req));
+.
+1c
+// Shoal, version 1: a Redis-compatible key-value server on a single shard.
+.
+=== change resp.cc
+171,174d
+93a
+// end snippet: parse-number
+.
+82a
+// snippet: parse-number
+.
+81a
+// end snippet: read-exactly
+.
+64a
+// snippet: read-exactly
+.
+15a
+// end snippet: limits
+.
+10a
+// snippet: limits
+.
+=== change resp.hh
+46,47d

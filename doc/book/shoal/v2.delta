@@ -1,0 +1,41 @@
+# Shoal version 2, as changes to version 3. Made by tools/shoal_versions.py put; don't edit.
+=== change main.cc
+1c
+// Shoal, version 2: a Redis-compatible key-value server on a single shard.
+.
+=== change resp.cc
+109d
+104,107c
+    if (from_buf < n) {
+        auto rest = co_await _in.read_exactly(n - from_buf);
+        if (rest.size() < n - from_buf) {
+            co_await coroutine::return_exception(
+                protocol_error("unexpected end of input"));
+        }
+        std::ranges::copy(rest, s.begin() + from_buf);
+.
+101c
+    size_t from_buf = std::min(n, _buf.size());
+.
+88,99d
+85,86c
+// Reads exactly n bytes. Long arguments are read directly from the stream,
+// without copying them through _buf.
+.
+83c
+// end snippet: read-line
+.
+68c
+            size_t length = newline - _buf.begin();
+            bool has_cr = length > 0 && _buf[length - 1] == '\r';
+            sstring line(_buf.get(), has_cr ? length - 1 : length);
+            _buf.trim_front(length + 1);
+            co_return line;
+.
+43,64d
+39,41c
+// closed the connection before a line began.
+.
+=== change resp.hh
+38d
+35,36d

@@ -1,0 +1,69 @@
+/* Stylesheet for the EPUB edition. E-readers let the reader choose the font,
+   its size and the colors, so this sets as little as possible: code blocks,
+   tables, the title, part and contents pages. The fonts that the EPUB
+   carries are in a stylesheet that tools/build.py makes. */
+code, pre {
+  font-family: "Source Code Pro", "DejaVu Sans Mono", monospace;
+  font-size: 0.85em;
+}
+pre {
+  white-space: pre-wrap;
+  background: #f3f3f0;
+  padding: 0.5em;
+  border-radius: 3px;
+}
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border-bottom: 1px solid #ccc; padding: 0.2em 0.5em; text-align: left; }
+blockquote { margin: 1em 1.5em; font-style: italic; }
+/* C++ corners: a box with a rule on the left, not a quotation. */
+.corner { border-left: 3px solid #6b94bd; background: #f2f6f9; padding: 0.1em 0.8em; margin: 1em 0; }
+.corner pre { background: none; }
+.sidebar { border-left: 3px solid #888; background: #f5f5f5; padding: 0.1em 0.8em; margin: 1em 0; }
+.sidebar pre { background: none; }
+.part-intro { text-align: center; font-style: italic; margin: 3em 1em; }
+.part-intro h1 { font-style: normal; }
+.part-number { display: block; font-variant: small-caps; font-size: 0.7em; }
+/* The title page, as in the PDF (style/titlepage.tex): "asynchronous
+   programming" in spaced small capitals, "with", and "Seastar" large, in
+   the display font; a rule; the sea star; the editor, and the date. */
+.titlepage { text-align: center; }
+.titlepage p { text-indent: 0; }
+.titlepage h1.title { font-weight: normal; font-size: 1em; line-height: 1.3;
+  margin: 2em 0 0.3em; }
+.title-top { font-variant: small-caps; letter-spacing: 0.15em; font-size: 1.4em; }
+.title-with { font-style: italic; font-size: 1.2em; }
+.title-main { font-family: "Libertinus Serif Display", "Libertinus Serif", serif;
+  font-size: 3.6em; line-height: 1.2; }
+hr.title-rule { width: 35%; margin: 1em auto; border: none; border-top: 1px solid; }
+.title-art { margin: 1.5em 0; }
+.title-art img { width: 55%; }
+.title-author { font-size: 1.2em; margin: 1.5em 0 0.3em; }
+.title-date { font-variant: small-caps; letter-spacing: 0.15em; margin: 0; }
+
+/* The copyright page, as in the PDF: small print, left-aligned, with space
+   between its paragraphs rather than indents. */
+.copyright-page { font-size: 0.8em; margin-top: 2em; }
+.copyright-page p { text-indent: 0; text-align: left; margin: 0 0 0.9em; }
+
+/* The Contents page, which tools/build.py makes from Pandoc's table of
+   contents: each part and chapter on a line of its own, in larger type,
+   and a chapter's sections in a paragraph after it. */
+.contents-title { text-align: center; }
+.contents p { text-indent: 0; text-align: left; }
+.contents a { text-decoration: none; }
+p.toc-part { font-size: 1.3em; font-weight: bold; margin: 1.5em 0 0.4em; }
+p.toc-part .part-number { display: inline; font-variant: normal; font-size: 1em; }
+p.toc-chapter { font-size: 1.1em; font-weight: bold; margin: 0.8em 0 0.1em; }
+p.toc-sections { font-size: 0.9em; margin: 0 0 0 1.5em; }
+
+/* A code block taken from a file is labeled with the file's path. */
+.code-file {
+  text-align: right;
+  font-size: 0.8em;
+  color: #666;
+  margin-bottom: -0.6em;
+}
+
+/* Figures: the picture centered, and its caption below it as text. */
+figure { margin: 1em 0; }
+figure img { display: block; margin: 0 auto; max-width: 100%; }

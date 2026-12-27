@@ -1,0 +1,9 @@
+# snippet: dashboards
+# Grafana loads the dashboards in this directory when it starts.
+apiVersion: 1
+providers:
+  - name: shoal
+    type: file
+    options:
+      path: /etc/grafana/dashboards
+# end snippet: dashboards

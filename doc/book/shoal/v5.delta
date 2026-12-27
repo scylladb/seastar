@@ -1,0 +1,319 @@
+# Shoal version 5, as changes to version 6. Made by tools/shoal_versions.py put; don't edit.
+=== change commands.cc
+698c
+    return cmd.run_long(db, req, out);
+.
+679,680c
+future<> execute(store& db, const request& req, output_stream<char>& out) {
+.
+664,670d
+650,651c
+    future<> (*run_long)(store&, const request&,
+                         output_stream<char>&) = nullptr;
+.
+417,640d
+405a
+    // end snippet: flushall-expirations
+.
+398a
+    // snippet: flushall-expirations
+.
+393,394c
+future<> flushall(store& db, const request& req, output_stream<char>& out) {
+.
+351,352c
+future<> keys(store& db, const request& req, output_stream<char>& out) {
+.
+150,154c
+    return bulk_string_reply(it->second.value);
+.
+10d
+5d
+=== change commands.hh
+72,75c
+// Executes a request on the store, and writes its reply to out.
+future<> execute(store& db, const request& req, output_stream<char>& out);
+.
+66d
+45,61c
+// The data that Shoal stores, and the keys' expiration times, ordered by
+// time, with a timer armed for the earliest.
+.
+43d
+40c
+    sstring value;
+.
+32,38c
+// A key's value, and, if the key has one, its expiration time.
+.
+18a
+// snippet: store
+.
+15,17d
+13d
+10,11d
+5d
+=== change main.cc
+215,216c
+            .pubsub_max_total_pending = max_total_pending(
+                config["pubsub-max-total-pending"].as<size_t>()),
+.
+211,213c
+            .pubsub_delivery = parse_delivery(
+                config["pubsub-delivery"].as<std::string>()),
+.
+206c
+         "bytes, disconnect those that are behind (default: a quarter of "
+         "the shard's memory)");
+.
+203c
+         "many bytes (with background delivery)")
+.
+196,200c
+        ("pubsub-delivery", bpo::value<std::string>()->default_value("background"),
+         "how PUBLISH sends messages to subscribers: sequential, parallel "
+         "or background")
+.
+180,183c
+size_t max_total_pending(size_t option) {
+    return option ? option : memory::stats().total_memory() / 4;
+}
+
+delivery parse_delivery(std::string_view s) {
+    if (s == "sequential") {
+        return delivery::sequential;
+    } else if (s == "parallel") {
+        return delivery::parallel;
+    } else if (s == "background") {
+        return delivery::background;
+    }
+    throw std::invalid_argument(fmt::format("unknown --pubsub-delivery {}", s));
+.
+164,171c
+        (void)handle_connection(db, ps, std::move(socket)).handle_exception(
+.
+136,141c
+    pubsub ps(opts.pubsub_delivery, opts.pubsub_max_pending,
+              opts.pubsub_max_total_pending);
+.
+123,132d
+114,116d
+107c
+        co_await c.drain();
+.
+99c
+        co_await serve(db, ps, c, in, out);
+.
+90,96c
+    client c(s, out, ps.total_pending());
+.
+82,85c
+future<> handle_connection(store& db, pubsub& ps, connected_socket s) {
+.
+76c
+        auto message = fmt::format("Protocol error: {}", *error);
+        co_await c.write(error_reply(message));
+.
+72,73d
+69c
+    } catch (protocol_error& e) {
+.
+65c
+                co_await execute(db, *req, out);
+.
+48,51c
+future<> serve(store& db, pubsub& ps, client& c, input_stream<char>& in,
+               output_stream<char>& out) {
+    request_reader reader(in);
+.
+36,44d
+30,31c
+    delivery pubsub_delivery;
+.
+8d
+1c
+// Shoal, version 5: a Redis-compatible key-value server on a single shard.
+.
+=== change pubsub.cc
+255d
+253c
+    co_await c.write(integer_reply(count));
+.
+251a
+        // end snippet: background
+        break;
+.
+249,250c
+            s->send(message);
+.
+246a
+                count--;
+.
+240,242c
+            // messages fast enough, instead of letting them pile up. When
+            // all subscribers together hold too much, disconnect those
+            // that are behind, before the shard runs out of memory.
+            if (s->pending() > _max_pending ||
+                    (_total_pending > _max_total_pending && s->pending() > 0)) {
+.
+222,238c
+    // PUBLISH replies with the number of subscribers it sent the message to.
+    size_t count = subscribers.size();
+    switch (_delivery) {
+    case delivery::sequential:
+        // snippet: sequential
+        for (client* s : subscribers) {
+            // While we waited for the previous subscriber, this one may
+            // have unsubscribed, and even disconnected.
+            auto it = _channels.find(channel);
+            if (it == _channels.end() || !it->second.contains(s)) {
+                continue;
+            }
+            try {
+                co_await s->write(message);
+            } catch (...) {
+                // The subscriber's connection failed; it reports that itself.
+            }
+        }
+        // end snippet: sequential
+        break;
+    case delivery::parallel:
+        // snippet: parallel
+        co_await coroutine::parallel_for_each(subscribers, [&] (client* s) {
+            return s->write(message).handle_exception([] (std::exception_ptr) {
+                // The subscriber's connection failed; it reports that itself.
+            });
+        });
+        // end snippet: parallel
+        break;
+    case delivery::background:
+        // snippet: background
+        for (client* s : subscribers) {
+.
+220a
+    // snippet: subscribers
+    // Copy the list of subscribers: while we wait for one of them, others
+    // may subscribe or unsubscribe, which changes the set.
+    std::vector<client*> subscribers;
+    if (auto it = _channels.find(channel); it != _channels.end()) {
+        subscribers.assign(it->second.begin(), it->second.end());
+    }
+    // end snippet: subscribers
+.
+214d
+131d
+106,127d
+96,99d
+65,94c
+    // Written or failed, the message no longer waits.
+    _pending -= cost;
+    _total_pending -= cost;
+    if (failure) {
+        co_await coroutine::return_exception_ptr(std::move(failure));
+.
+53,63c
+future<> client::write_after(future<> previous, sstring data, size_t cost) {
+    std::exception_ptr failure;
+    try {
+        co_await std::move(previous);
+        co_await _out.write(data);
+        co_await _out.flush();
+    } catch (...) {
+        failure = std::current_exception();
+.
+45,50c
+// A message waiting to be written costs more memory than its bytes: the
+// frame of write_after(), the shared_future and the allocations, and the
+// allocator's rounding. We measured Shoal's memory with a subscriber that
+// never reads: 613 bytes more than a message of 100, 919 more than one of
+// 1,000. So this is too little, but good enough to keep Shoal alive.
+constexpr size_t write_overhead = 512;
+
+void client::send(sstring data) {
+    size_t cost = data.size() + write_overhead;
+    _pending += cost;
+    _total_pending += cost;
+    _last_write = write_after(_last_write.get_future(), std::move(data), cost);
+.
+8,9d
+4a
+#include <seastar/coroutine/parallel_for_each.hh>
+.
+=== change pubsub.hh
+71,73c
+    pubsub(delivery d, size_t max_pending, size_t max_total_pending)
+        : _delivery(d), _max_pending(max_pending)
+        , _max_total_pending(max_total_pending) {}
+    size_t& total_pending() { return _total_pending; }
+.
+66,69c
+    size_t _max_total_pending;
+    size_t _total_pending = 0;
+.
+63,64c
+    delivery _delivery;
+    // Limits on the memory used by messages waiting to be written: to one
+    // subscriber, and to all of them together.
+.
+59a
+// How PUBLISH delivers a message to the subscribers.
+enum class delivery { sequential, parallel, background };
+
+.
+55c
+    future<> write_after(future<> previous, sstring data, size_t cost);
+.
+46,50c
+    future<> drain() { return _last_write.get_future(); }
+    // Makes the client's pending and future writes fail, and its reads
+    // end, so that its connection ends.
+.
+42,44d
+39c
+    void send(sstring data);
+.
+37c
+    client(connected_socket& socket, output_stream<char>& out,
+           size_t& total_pending)
+        : _socket(socket), _out(out), _total_pending(total_pending) {}
+.
+30,34c
+    // Becomes available when everything sent so far has been written.
+    shared_future<> _last_write = make_ready_future<>();
+    // The memory used by what was sent but not written yet: this client's,
+    // and all clients' together.
+    size_t _pending = 0;
+    size_t& _total_pending;
+.
+21,27d
+18,19c
+// loop and every publisher write to it, so all their writes go through
+// send() or write(), which make each write wait for the previous one.
+.
+8,9c
+#include <seastar/core/shared_future.hh>
+.
+6d
+=== change resp.cc
+265,272d
+233,236d
+208,224d
+196c
+        req.reserve(*count);
+.
+192,194d
+164,165d
+134,161d
+113,121d
+=== change resp.hh
+67,69d
+56,57d
+45,46c
+    explicit request_reader(input_stream<char>& in) : _in(in) {}
+.
+40,43d
+33,36c
+// Reads requests from a client's input stream.
+.
+23,29d
+6d

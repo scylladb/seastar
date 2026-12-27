@@ -1,0 +1,175 @@
+# Shoal version 9, as changes to version 10. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+10c
+add_executable(shoal main.cc resp.cc commands.cc pubsub.cc)
+.
+=== change commands.cc
+1235d
+1227,1233c
+    return background.close();
+.
+1187,1224d
+1170,1183d
+1151,1158c
+    return cmd->on_shard(db, req);
+.
+1149c
+        return wrong_arguments(lowercase(req[0]));
+.
+1145,1146c
+        return error_reply(fmt::format("unknown command '{}'", req[0]));
+.
+1142,1143c
+sstring execute_here(store& db, const command* cmd, const request& req) {
+.
+1081d
+1008,1009c
+            return pop_or_wait(s, key, &w);
+.
+960d
+883d
+854d
+825d
+740,742c
+// Shoal keeps nothing on disk, so there's nothing to save. As in Redis, the
+// client gets no reply: Shoal closes its connection. Shard 0 stops Shoal.
+.
+719d
+706,707d
+654a
+// end snippet: keys-reply
+.
+632a
+// snippet: keys-reply
+.
+517d
+492c
+    return integer_reply(1);
+.
+488,490c
+    if (*seconds <= 0) {
+        // An expiration time that has already passed deletes the key.
+        erase_key(db, it);
+    } else {
+        expire_key_at(db, it->first, it->second,
+                      expiry_clock::now() + std::chrono::seconds(*seconds));
+.
+479,486c
+    auto it = lookup(db, req[1]);
+    if (it == db.data.end()) {
+        return integer_reply(0);
+.
+451,469d
+426d
+328d
+312,313c
+            return f(s, req, keys);
+.
+268d
+262,264d
+256d
+251,254c
+        if (option == "ex") {
+            ttl = std::chrono::seconds(*n);
+        } else {
+            ttl = std::chrono::milliseconds(*n);
+.
+247,248c
+        int64_t seconds = option == "ex" ? *n : *n / 1000;
+        if (*n <= 0 || seconds > max_expire_seconds) {
+.
+239,240c
+        if ((option != "ex" && option != "px") || ttl || i + 1 == req.size()) {
+.
+103,145d
+22d
+12d
+=== change commands.hh
+147,148c
+sstring execute_here(store& db, const command* cmd, const request& req);
+.
+118,119d
+109,116c
+    // Called by sharded<store>::stop(): waits for the background work.
+.
+92,98d
+5d
+=== delete log.cc
+=== delete log.hh
+=== change main.cc
+881,883d
+841,845d
+790,797d
+755,765d
+402a
+                // end snippet: fast-path
+.
+390,400c
+                if (!replies.write_now(reply)) {
+                    replies.add(make_ready_future<sstring>(
+                                    std::move(reply)),
+                                reader.take_units(),
+.
+385,388c
+                // (this shard's requests never wait, so they stay in
+                // order), and if no earlier reply is waiting, write its
+                // reply now, as version 7 did. This keeps the speed of one
+                // shard.
+.
+383a
+                // snippet: fast-path
+.
+370a
+            // end snippet: serve-read
+.
+366a
+            // snippet: serve-read
+.
+330c
+                    return replies;
+.
+323,325c
+                    std::vector<sstring> replies;
+.
+156a
+    // end snippet: write-before
+.
+148a
+    // snippet: write-before
+.
+143a
+    // end snippet: add-write-now
+.
+100a
+    // snippet: add-write-now
+.
+88a
+    // end snippet: reply-entries
+.
+80a
+    // snippet: reply-entries
+.
+60,61d
+16d
+1c
+// Shoal, version 9: a Redis-compatible key-value server that uses every
+.
+=== change resp.cc
+246d
+219,221d
+152,156c
+            if (*p == '*') {
+.
+125,134c
+    auto stop = parse(buf.begin(), buf.end());
+.
+101,102c
+            // parse_buffer() throws on a protocol error: return it as a
+            // failed future.
+.
+83,85d
+74,76d
+=== change resp.hh
+87,88d
+73,76d
+10d

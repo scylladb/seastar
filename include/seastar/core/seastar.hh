@@ -27,7 +27,8 @@
 /// Seastar is a high performance C++ application framework for high
 /// concurrency server applications.
 ///
-/// A good place to start is the [Tutorial](tutorial.html) or [Multi-page version](split/).
+/// A good place to start is the book [Asynchronous Programming with Seastar](book/),
+/// or the older [Tutorial](tutorial.html) ([multi-page version](split/)).
 ///
 /// Please see:
 ///   - \ref future-module Documentation on futures and promises, which are

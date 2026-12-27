@@ -1,0 +1,30 @@
+# Shoal version 15, as changes to version 16. Made by tools/shoal_versions.py put; don't edit.
+=== change CMakeLists.txt
+29,68d
+=== change admin.cc
+183,188d
+107,161d
+11,13d
+8d
+1,3c
+// Shoal's admin API (version 13). The routes and the JSON objects come from
+// api/admin.json, from which seastar-json2code.py generates admin.json.hh.
+.
+=== change api/admin.json
+126,135d
+78,103d
+=== change commands.cc
+1388,1394c
+    execute_here(db, find_command(req), req).ignore_ready_future();
+.
+1374,1380d
+=== delete fuzz/resp.dict
+=== delete fuzz/seeds/get
+=== delete fuzz/seeds/pipeline
+=== change main.cc
+1c
+// Shoal, version 15: a Redis-compatible key-value server that uses every
+.
+=== delete perf_tests.cc
+=== delete resp_fuzz.cc
+=== delete unit_tests.cc
