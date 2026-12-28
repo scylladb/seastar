@@ -48,11 +48,6 @@ if [[ ( -z "$GITHUB_LOGIN" || -z "$GITHUB_TOKEN" ) && -f "$gh_hosts" ]]; then
     GITHUB_TOKEN=$(awk '/oauth_token:/ { print $2 }' "$gh_hosts")
 fi
 
-if [[ -z "$GITHUB_LOGIN" || -z "$GITHUB_TOKEN" ]]; then
-    echo 'Please set $GITHUB_LOGIN and $GITHUB_TOKEN'
-    exit 1
-fi
-
 if [[ -z "$1" ]]; then
     echo Please provide a github pull request number
     usage
@@ -67,7 +62,11 @@ for required in jq curl; do
 done
 
 do_curl() {
-    curl --user "${GITHUB_LOGIN}:${GITHUB_TOKEN}" "$@"
+    local opts=()
+    if [[ -n "$GITHUB_LOGIN" && -n "$GITHUB_TOKEN" ]]; then
+        opts+=(--user "${GITHUB_LOGIN}:${GITHUB_TOKEN}")
+    fi
+    curl "${opts[@]}" "$@"
 }
 
 
