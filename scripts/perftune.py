@@ -1451,7 +1451,9 @@ class NetPerfTuner(PerfTunerBase):
             # would fail and the NIC would keep all its channels
             max_rx_channels = self.__max_rx_channels_count(iface)
             if max_rx_channels is not None and num_rx_channels > max_rx_channels:
-                perftune_print(f"{iface} supports at most {max_rx_channels} Rx channels, not {num_rx_channels}")
+                hint = "" if os.path.exists(f"/sys/class/net/{iface}/master") else \
+                    "; where the platform supports it, bond several interfaces to get more Rx queues"
+                perftune_print(f"{iface} supports at most {max_rx_channels} Rx channels, not {num_rx_channels}{hint}")
                 num_rx_channels = max_rx_channels
 
         # Let's try setting the number of Rx channels to the number of IRQ CPUs.
@@ -2001,6 +2003,10 @@ Modes description:
     - If number of physical CPU cores per Rx HW queue is greater than 4 and less than 16 - use the 'sq-split' mode.
     - Otherwise, if number of hyper-threads per Rx HW queue is greater than 4 - use the 'sq' mode.
     - Otherwise use the 'mq' mode.
+
+ The number of Rx channels is limited by the NIC. On very large machines that want more IRQ CPUs,
+ bond several interfaces where the platform supports it and pass the bond with --nic: its slaves are tuned too.
+ See https://www.kernel.org/doc/html/latest/networking/bonding.html for setting up a bond.
 
 Default values:
 
