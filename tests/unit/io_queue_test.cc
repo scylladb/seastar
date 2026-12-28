@@ -1021,7 +1021,7 @@ SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_1_idle) {
     BOOST_REQUIRE_LE(m.bandwidth(), group_bandwidth + burst + bw_slack);
 }
 
-SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares) {
+static void do_test_2_class_group_fair_shares(std::chrono::microseconds poll_interval) {
     const size_t burst = 10*1024*1024;
     const size_t bandwidth = 100*1024*1024;
 
@@ -1040,7 +1040,7 @@ SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares) {
 
     tio.queue.update_bandwidth_for_class_group(ssg, bandwidth).get();
 
-    background_drain drain(tio);
+    background_drain drain(tio, poll_interval);
     auto stop = defer([&] () noexcept {
         drain.stop().get();
     });
@@ -1051,8 +1051,13 @@ SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares) {
     // in how it lands between the two classes moves the ratio further than the
     // check allows. Four seconds dilutes the burst term, and the quantisation of
     // the measurement itself, by 4x.
-    auto f0 = run_and_check_bandwidth(tio, sg0, bandwidth * 0.8 * 0.95, 8, std::chrono::seconds(4));
-    auto f1 = run_and_check_bandwidth(tio, sg1, bandwidth * 0.2 * 0.95, 8, std::chrono::seconds(4));
+    //
+    // A single poll can hand out up to 1 MB of tokens, i.e. 8 requests. Keep
+    // several times that in flight, so that a class doesn't run out of requests
+    // before it runs out of tokens when the polls are late.
+    const unsigned parallelism = 32;
+    auto f0 = run_and_check_bandwidth(tio, sg0, bandwidth * 0.8 * 0.95, parallelism, std::chrono::seconds(4));
+    auto f1 = run_and_check_bandwidth(tio, sg1, bandwidth * 0.2 * 0.95, parallelism, std::chrono::seconds(4));
     auto m0 = f0.get();
     auto m1 = f1.get();
     auto bw0 = m0.bandwidth();
@@ -1062,6 +1067,17 @@ SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares) {
     BOOST_REQUIRE_LE(float(bw0) / float(bw1), 4.05);
     BOOST_REQUIRE_GE(float(bw0) / float(bw1), 3.95);
     BOOST_REQUIRE_LE(combined_bandwidth(m0, m1), bandwidth + burst + bw_slack);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares) {
+    do_test_2_class_group_fair_shares({});
+}
+
+// Same, but on a reactor that polls rarely. Over such an interval the disk
+// generates several times more tokens than the queue can hold, and the classes
+// must not take the excess into account when they work out their demand.
+SEASTAR_THREAD_TEST_CASE(test_2_class_group_bandwidth_throttler_fair_shares_late_polls) {
+    do_test_2_class_group_fair_shares(std::chrono::milliseconds(5));
 }
 
 // Verify the end-to-end disk-level rate limiting: generate_config() correctly
