@@ -23,11 +23,11 @@ be compiled with the same Seastar that it links with. After an upgrade,
 rebuild all of the application, and every library of its own that uses
 Seastar.
 
-The promise has three more limits. It covers only Seastar's public names,
-and it doesn't cover APIs that Seastar calls experimental, or compilers
-and C++ standards that Seastar no longer supports. The next sections
-explain each, and how Seastar changes its API when a change can't be made
-compatibly.
+The promise has four more limits. It covers only Seastar's public names,
+and it doesn't cover headers that your code uses without including them,
+APIs that Seastar calls experimental, or compilers and C++ standards that
+Seastar no longer supports. The next sections explain each, and how
+Seastar changes its API when a change can't be made compatibly.
 
 ## Public and internal names {index="internal namespace"}
 
@@ -43,6 +43,24 @@ namespace existed. They aren't protected either. Seastar documents its public AP
 with Doxygen comments in its headers, so a name with no documentation
 deserves suspicion, though not every public name is documented. When in
 doubt, ask on Seastar's mailing list.
+
+## Include what you use {index="transitive includes"}
+
+Seastar's headers include other headers, of Seastar itself, of the
+standard library and of libraries such as Boost. A source file that
+includes one of Seastar's headers can therefore use names from headers
+that it never mentions. Don't rely on that: Seastar may remove an
+`#include` that a header of its own no longer needs, often to make
+compilation faster, and doesn't consider that an incompatible change. In
+each source file, include directly the header of every name that the file
+uses. If an upgrade leaves the compiler complaining about an unknown or
+incomplete type, a missing `#include` is a likely reason, and adding it is
+the fix.
+
+When Seastar itself moves a public name from one of its headers to
+another, for example when it splits a large header, the old header
+includes the new one, so code that included the right header continues to
+compile.
 
 ## Deprecation {index="deprecation"}
 
