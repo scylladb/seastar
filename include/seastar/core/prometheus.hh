@@ -25,8 +25,12 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/core/metrics_api.hh>
 #include <seastar/core/internal/api-level.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <string_view>
+#endif
 
 struct prometheus_test_fixture;
 

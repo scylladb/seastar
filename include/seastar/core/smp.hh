@@ -32,12 +32,16 @@
 #include <seastar/core/cacheline.hh>
 
 #include <boost/lockfree/spsc_queue.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <deque>
 #include <optional>
 #include <thread>
 #include <ranges>
 #include <span>
 #include <barrier>
+#endif
 
 /// \file
 

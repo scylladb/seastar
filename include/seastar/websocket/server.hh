@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <map>
+#endif
 
 #include <seastar/http/request_parser.hh>
 #include <seastar/core/seastar.hh>

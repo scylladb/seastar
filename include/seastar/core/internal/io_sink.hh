@@ -25,8 +25,12 @@
 #include <seastar/core/internal/io_request.hh>
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <type_traits>
 #include <utility>
+#endif
 
 namespace seastar {
 

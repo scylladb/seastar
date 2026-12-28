@@ -21,11 +21,15 @@
 
 #pragma once
 
-#include <array>
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#endif
 
 namespace seastar {
 namespace internal {

@@ -22,7 +22,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
+#endif
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>

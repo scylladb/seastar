@@ -60,13 +60,17 @@
 #include <seastar/util/noncopyable_function.hh>
 #include "internal/pollable_fd.hh"
 
-#include <atomic>
 #include <cassert>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#endif
 #include <unistd.h>
 #include <sys/epoll.h>
 #include <sys/types.h>

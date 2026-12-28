@@ -26,10 +26,14 @@
 #include <seastar/util/backtrace.hh>
 #include <seastar/util/sampler.hh>
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
 #include <optional>
 #include <string>
 #include <vector>
+#endif
 
 namespace seastar {
 

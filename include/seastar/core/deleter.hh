@@ -23,8 +23,12 @@
 
 #include <cstdint>
 #include <cstdlib>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <new>
 #include <utility>
+#endif
 
 namespace seastar {
 

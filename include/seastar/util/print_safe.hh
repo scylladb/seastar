@@ -22,8 +22,12 @@
 #pragma once
 
 #include <cerrno>
-#include <concepts>
 #include <cstring>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <concepts>
+#endif
 #include <stdio.h>
 #include <unistd.h>
 

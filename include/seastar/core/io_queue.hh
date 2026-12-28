@@ -22,9 +22,13 @@
 #pragma once
 
 #include <boost/container/static_vector.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <memory>
 #include <vector>
+#endif
 #include <sys/uio.h>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/metrics_registration.hh>

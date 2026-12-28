@@ -21,13 +21,18 @@
 
 #pragma once
 
+#include <cstring>
+#include <cerrno>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_map>
 #include <deque>
 #include <chrono>
-#include <cstring>
 #include <random>
 #include <span>
 #include <system_error>
+#endif
 #include <seastar/core/internal/md5.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/queue.hh>

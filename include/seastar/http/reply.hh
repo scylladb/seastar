@@ -31,9 +31,13 @@
 //
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <unordered_map>
 #include <string_view>
+#endif
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/http/mime_types.hh>

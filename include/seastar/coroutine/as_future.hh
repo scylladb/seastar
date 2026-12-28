@@ -22,7 +22,11 @@
 #pragma once
 
 #include <seastar/core/coroutine.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <source_location>
+#endif
 
 namespace seastar {
 

@@ -22,7 +22,11 @@
 #pragma once
 
 #include <stddef.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <type_traits>
+#endif
 
 namespace seastar {
 namespace internal {

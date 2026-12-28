@@ -21,12 +21,16 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <coroutine>
 #include <exception>
 #include <optional>
 #include <ranges>
 #include <type_traits>
 #include <utility>
+#endif
 #include <seastar/core/future.hh>
 #include <seastar/util/assert.hh>
 

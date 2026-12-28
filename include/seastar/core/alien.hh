@@ -22,11 +22,15 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
 #include <concepts>
 #include <future>
 #include <memory>
 #include <type_traits>
+#endif
 #include <boost/lockfree/queue.hpp>
 
 #include <seastar/core/future.hh>

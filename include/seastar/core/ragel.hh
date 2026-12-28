@@ -26,9 +26,13 @@
 #include <seastar/core/temporary_buffer.hh>
 #include <seastar/util/assert.hh>
 #include <seastar/util/eclipse.hh>
+#include <cassert>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #include <memory>
-#include <cassert>
+#endif
 #include <seastar/core/future.hh>
 
 namespace seastar {

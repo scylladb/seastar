@@ -22,9 +22,13 @@
 #pragma once
 
 #include <seastar/core/format.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iostream>
 #include <iomanip>
 #include <chrono>
+#endif
 
 inline
 std::ostream&

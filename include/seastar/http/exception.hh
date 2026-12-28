@@ -24,9 +24,13 @@
 #include <seastar/util/log.hh>
 #include <seastar/http/reply.hh>
 #include <seastar/json/json_elements.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <initializer_list>
 #include <utility>
 #include <vector>
+#endif
 
 namespace seastar {
 

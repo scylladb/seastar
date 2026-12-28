@@ -42,11 +42,15 @@
 #include <seastar/util/assert.hh>
 #include <seastar/util/defer.hh>
 #include <boost/intrusive/slist.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
 #include <optional>
 #include <variant>
 #include <utility>
 #include <vector>
+#endif
 
 // The put() bookkeeping below relies on data_sink::put() being the sole caller
 // of data_sink_impl::put(), which only holds at API level 9 and above.

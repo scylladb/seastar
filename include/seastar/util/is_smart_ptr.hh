@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory> // for std::unique_ptr
 #include <type_traits>
+#endif
 
 namespace seastar {
 

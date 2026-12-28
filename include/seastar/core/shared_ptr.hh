@@ -26,10 +26,14 @@
 #include <seastar/util/indirect.hh>
 #include <boost/intrusive/parent_from_member.hpp>
 #include <seastar/core/internal/fmt.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <ostream>
 #include <type_traits>
 #include <utility>
+#endif
 
 #if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 12)
 // to silence the false alarm from GCC 12, see

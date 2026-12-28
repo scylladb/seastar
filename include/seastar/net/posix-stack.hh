@@ -20,7 +20,11 @@
  */
 
 #pragma once
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_set>
+#endif
 #include <seastar/core/sharded.hh>
 #include <seastar/core/internal/pollable_fd.hh>
 #include <seastar/net/stack.hh>
@@ -28,7 +32,11 @@
 #include <seastar/core/internal/buffer_allocator.hh>
 #include <seastar/util/program-options.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_set>
+#endif
 
 namespace seastar {
 

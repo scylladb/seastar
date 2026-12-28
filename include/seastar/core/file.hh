@@ -36,11 +36,15 @@
 #include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <concepts>
-#include <cstdint>
 #include <functional>
 #include <optional>
+#endif
 
 namespace seastar {
 

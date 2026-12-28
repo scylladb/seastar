@@ -22,8 +22,12 @@
 #pragma once
 
 #include <seastar/core/future.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <coroutine>
 #include <exception>
+#endif
 
 namespace seastar {
 

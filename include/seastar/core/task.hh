@@ -24,8 +24,12 @@
 #include <seastar/core/scheduling.hh>
 #include <seastar/util/backtrace.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <utility>
 #include <source_location>
+#endif
 
 namespace seastar {
 

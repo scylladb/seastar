@@ -24,12 +24,16 @@
 
 #pragma once
 
-#include <iterator>
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <iterator>
 #include <type_traits>
 #include <vector>
 #include <tuple>
 #include <utility>
+#endif
 #include <seastar/core/future.hh>
 #include <seastar/core/shared_ptr.hh>
 

@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <tuple>
 #include <utility>
+#endif
 #include <stddef.h>
 
 namespace seastar {

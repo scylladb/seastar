@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
+#endif
 #include <seastar/core/coroutine.hh>
 
 namespace seastar::coroutine {

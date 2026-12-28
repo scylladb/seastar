@@ -23,12 +23,20 @@
 
 #include <seastar/util/spinlock.hh>
 #include <seastar/core/shared_ptr.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <string>
 #include <vector>
 #include <set>
+#endif
 #include <sched.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_map>
+#endif
 
 struct hwloc_topology;
 using hwloc_topology_t = hwloc_topology*;

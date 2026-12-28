@@ -22,7 +22,11 @@
 #pragma once
 
 #include <seastar/net/packet.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <map>
+#endif
 
 namespace seastar {
 

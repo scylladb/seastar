@@ -22,8 +22,12 @@
 #pragma once
 
 #include <arpa/inet.h>  // for ntohs() and friends
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iosfwd>
 #include <utility>
+#endif
 
 #include <seastar/core/unaligned.hh>
 

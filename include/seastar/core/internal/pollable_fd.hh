@@ -26,9 +26,13 @@
 #include <seastar/util/bool_class.hh>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <span>
 #include <vector>
 #include <tuple>
+#endif
 #include <sys/uio.h>
 
 namespace seastar {

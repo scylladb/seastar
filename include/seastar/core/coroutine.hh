@@ -28,10 +28,14 @@
 #include <seastar/util/std-compat.hh>
 
 
+#include <cstdlib>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <coroutine>
 #include <new>
-#include <cstdlib>
 #include <source_location>
+#endif
 
 #if !(__GLIBC__ == 2 && __GLIBC_MINOR__ >= 43) && !(__GLIBC__ > 2)
 

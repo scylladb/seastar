@@ -21,7 +21,12 @@
 
 #pragma once
 
+#include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
+#endif
 #include <time.h>
 #include <seastar/util/assert.hh>
 

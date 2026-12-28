@@ -21,6 +21,11 @@
 
 #pragma once
 
+#include <version>
+#include <cassert>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <functional>
 #include <memory>
@@ -28,6 +33,7 @@
 #include <type_traits>
 #include <utility>
 #include <source_location>
+#endif
 
 #include <seastar/core/task.hh>
 #include <seastar/core/thread_impl.hh>

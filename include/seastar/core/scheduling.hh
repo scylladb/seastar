@@ -21,10 +21,14 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <concepts>
 #include <functional>
 #include <typeindex>
+#endif
 #include <seastar/core/sstring.hh>
 #include <seastar/core/function_traits.hh>
 

@@ -23,8 +23,13 @@
 
 #include <seastar/util/assert.hh>
 
+#include <version>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
 #include <new>
+#endif
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>

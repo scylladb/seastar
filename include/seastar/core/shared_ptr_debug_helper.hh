@@ -23,8 +23,12 @@
 
 #ifdef SEASTAR_DEBUG_SHARED_PTR
 
-#include <thread>
 #include <cassert>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <thread>
+#endif
 
 #include <seastar/core/on_internal_error.hh>
 

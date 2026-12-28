@@ -22,9 +22,13 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <array>
 #include <functional>
 #include <iosfwd>
+#endif
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/net/byteorder.hh>
 #include <seastar/net/unix_address.hh>

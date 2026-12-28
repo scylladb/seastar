@@ -21,7 +21,12 @@
 
 #pragma once
 
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iterator>
+#endif
 
 /// \addtogroup logging
 /// @{

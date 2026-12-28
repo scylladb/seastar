@@ -20,7 +20,11 @@
  */
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <ostream>
+#endif
 #include <seastar/core/internal/fmt.hh>
 
 /// \addtogroup logging

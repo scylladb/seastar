@@ -21,8 +21,12 @@
 #pragma once
 
 #include <boost/program_options.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
 #include <chrono>
+#endif
 #include <seastar/core/future.hh>
 #include <seastar/core/smp_options.hh>
 #include <seastar/core/sstring.hh>

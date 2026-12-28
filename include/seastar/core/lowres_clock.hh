@@ -23,7 +23,11 @@
 
 #include <seastar/core/timer.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
+#endif
 
 namespace seastar {
 

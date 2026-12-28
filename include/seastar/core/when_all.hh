@@ -26,12 +26,16 @@
 #include <seastar/util/tuple_utils.hh>
 #include <seastar/util/critical_alloc_section.hh>
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <exception>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
+#endif
 
 namespace seastar {
 

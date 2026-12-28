@@ -21,11 +21,15 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <algorithm>
 #include <string_view>
 #include <vector>
+#endif
 
 #include <malloc.h>
 

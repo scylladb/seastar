@@ -22,6 +22,11 @@
 #pragma once
 
 #include <stdint.h>
+#include <cstring>
+#include <version>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #if __has_include(<compare>)
 #include <compare>
@@ -30,15 +35,14 @@
 #include <vector>
 #include <unordered_map>
 #include <concepts>
-#include <cstring>
 #include <initializer_list>
 #include <istream>
 #include <ostream>
 #include <functional>
 #include <type_traits>
-#include <version>
 #ifdef __cpp_lib_format
 #include <format>
+#endif
 #endif
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/util/assert.hh>

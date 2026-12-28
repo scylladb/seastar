@@ -22,7 +22,11 @@
 #pragma once
 
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <utility>
+#endif
 #include <boost/intrusive/list.hpp>
 #include <boost/intrusive/slist.hpp>
 

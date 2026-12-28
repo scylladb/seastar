@@ -21,9 +21,17 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
+#endif
 #include <seastar/http/handlers.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
+#endif
 #include <seastar/json/json_elements.hh>
 
 namespace seastar {

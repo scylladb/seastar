@@ -23,8 +23,13 @@
 
 /// \file
 /// \brief Contains a seastar::checked_ptr class implementation.
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <memory>
+#endif
 
 /// \namespace seastar
 namespace seastar {

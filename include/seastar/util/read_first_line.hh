@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <filesystem>
+#endif
 #include <seastar/core/sstring.hh>
 #include <boost/lexical_cast.hpp>
 

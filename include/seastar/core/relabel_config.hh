@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <regex>
+#endif
 
 namespace seastar {
 namespace metrics {

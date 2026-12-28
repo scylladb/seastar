@@ -23,8 +23,12 @@
 
 #include <seastar/core/internal/fmt.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <array>
 #include <algorithm>
+#endif
 #include <seastar/net/byteorder.hh>
 #include <seastar/util/assert.hh>
 

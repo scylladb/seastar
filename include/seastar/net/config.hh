@@ -21,10 +21,14 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <istream>
 #include <string>
 #include <unordered_map>
+#endif
 
 namespace seastar {
 namespace net {

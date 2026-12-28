@@ -24,8 +24,12 @@
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/future.hh>
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <queue>
+#endif
 
 namespace seastar {
 

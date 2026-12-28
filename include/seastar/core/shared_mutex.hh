@@ -25,9 +25,13 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/chunked_fifo.hh>
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <mutex>
 #include <utility>
 #include <shared_mutex>
+#endif
 
 namespace seastar {
 

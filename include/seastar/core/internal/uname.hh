@@ -22,10 +22,14 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <string>
 #include <initializer_list>
 #include <iosfwd>
+#endif
 
 namespace seastar {
 

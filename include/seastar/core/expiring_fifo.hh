@@ -23,8 +23,12 @@
 
 #include <seastar/core/future.hh>
 #include <seastar/core/chunked_fifo.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <memory>
+#endif
 #include <seastar/core/timer.hh>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/core/timed_out_error.hh>

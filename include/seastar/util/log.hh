@@ -25,6 +25,10 @@
 #include <seastar/util/log-level.hh>
 #include <seastar/core/lowres_clock.hh>
 
+#include <version>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <source_location>
 #include <unordered_map>
@@ -32,6 +36,7 @@
 #include <iosfwd>
 #include <atomic>
 #include <mutex>
+#endif
 #include <seastar/core/internal/fmt.hh>
 
 /// \addtogroup logging

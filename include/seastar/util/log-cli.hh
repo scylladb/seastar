@@ -23,7 +23,11 @@
 
 #include <boost/program_options.hpp>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_map>
+#endif
 
 #include <seastar/util/log.hh>
 #include <seastar/util/program-options.hh>

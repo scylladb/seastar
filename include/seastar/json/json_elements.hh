@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <string>
 #include <vector>
+#endif
 
 #include <seastar/core/chunked_fifo.hh>
 #include <seastar/core/do_with.hh>

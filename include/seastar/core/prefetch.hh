@@ -21,10 +21,14 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #include <atomic>
 #include <utility>
 #include <functional>
+#endif
 #include <seastar/core/align.hh>
 #include <seastar/core/cacheline.hh>
 

@@ -22,12 +22,20 @@
 #pragma once
 
 #include <cmath>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <string>
+#endif
 #include <seastar/core/metrics_types.hh>
 #include <seastar/core/bitops.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <limits>
 #include <array>
+#endif
 
 namespace seastar::metrics::internal {
 /**

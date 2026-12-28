@@ -19,7 +19,11 @@
  * Copyright (C) 2022 ScyllaDB.
  */
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <span>
+#endif
 
 #include <sys/types.h>
 

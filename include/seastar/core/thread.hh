@@ -27,7 +27,11 @@
 #include <seastar/core/do_with.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/core/scheduling.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
+#endif
 #include <seastar/util/assert.hh>
 #include <ucontext.h>
 #include <boost/intrusive/list.hpp>

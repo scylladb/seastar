@@ -26,8 +26,12 @@
 #include <seastar/core/sharded.hh>
 #include <boost/functional/hash.hpp>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <deque>
 #include <set>
+#endif
 
 /*!
  * \file metrics_api.hh

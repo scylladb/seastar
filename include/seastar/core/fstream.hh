@@ -37,7 +37,11 @@
 #include <seastar/core/internal/api-level.hh>
 
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <filesystem>
+#endif
 
 namespace seastar {
 

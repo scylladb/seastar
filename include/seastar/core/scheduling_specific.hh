@@ -22,12 +22,16 @@
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/map_reduce.hh>
 #include <seastar/util/assert.hh>
-#include <array>
 #include <cstdlib>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <array>
 #include <map>
 #include <typeindex>
 #include <vector>
 #include <ranges>
+#endif
 
 #pragma once
 

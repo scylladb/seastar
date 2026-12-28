@@ -22,8 +22,12 @@
 #pragma once
 
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <vector>
 #include <optional>
+#endif
 
 namespace seastar {
 namespace metrics {

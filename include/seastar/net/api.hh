@@ -21,9 +21,13 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <memory>
 #include <vector>
+#endif
 #include <sys/types.h>
 
 #include <seastar/core/future.hh>

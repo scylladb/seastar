@@ -21,9 +21,13 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <ranges>
 #include <chrono>
 #include <limits>
+#endif
 
 #include <seastar/core/io_queue.hh>
 #include <seastar/core/reactor_config.hh>

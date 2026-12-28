@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <utility>
+#endif
 #include <boost/intrusive/list.hpp>
 
 namespace seastar {

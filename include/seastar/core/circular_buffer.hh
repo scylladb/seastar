@@ -23,9 +23,14 @@
 
 #include <seastar/core/transfer.hh>
 #include <seastar/core/bitops.hh>
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <memory>
 #include <algorithm>
+#endif
 
 namespace seastar {
 

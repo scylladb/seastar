@@ -56,9 +56,13 @@
 #include <seastar/util/std-compat.hh>
 #include "./internal/api-level.hh"
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <filesystem>
 #include <optional>
 #include <string_view>
+#endif
 
 namespace seastar {
 
