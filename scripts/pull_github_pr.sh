@@ -14,6 +14,15 @@
 # the pull request cover letter (its title and description) as the message:
 #
 # ./scripts/pull_github_pr.sh --squash 6007
+#
+# The resulting commit is always signed, regardless of commit.gpgsign, so
+# git must have a usable signing key (see user.signingKey and gpg.format in
+# git-config(1)). The individual commits of a merged pull request are left
+# as their author made them.
+#
+# The commits of the pull request must be signed too. Cherry-picking and
+# squashing discard the original signatures, so they are verified (by
+# github, which knows the signers' public keys) before anything is merged.
 
 set -e
 
@@ -101,6 +110,37 @@ echo "$USER_NAME"
 
 git fetch "$REMOTE" "pull/$PR_NUM/head"
 
+# Check that github was able to verify the signatures of all the commits in
+# the pull request, and that these are the commits that we fetched.
+check_signatures() {
+    local page=1 commits="[]" data unverified
+    while true; do
+        data="$(do_curl -s "$PR_PREFIX/$PR_NUM/commits?per_page=100&page=$page")"
+        if ! jq -e 'type == "array"' <<< "$data" > /dev/null; then
+            echo "Failed to list the commits of PR #$PR_NUM: $(jq -r '.message?' <<< "$data")"
+            return 1
+        fi
+        commits="$(jq -s 'add' <<< "$commits$data")"
+        [[ "$(jq length <<< "$data")" == 100 ]] || break
+        page=$((page + 1))
+    done
+    # Also guards against github truncating the list (it stops at 250 commits)
+    if ! jq -e --arg head "$(git rev-parse FETCH_HEAD)" 'any(.[]; .sha == $head)' <<< "$commits" > /dev/null; then
+        echo "The commits listed by github do not include the fetched head. Was the pull request just updated?"
+        return 1
+    fi
+    unverified="$(jq -r '.[] | select(.commit.verification.verified != true)
+        | "    \(.sha[:10]) \(.commit.message | split("\n")[0]) (\(.commit.verification.reason))"' <<< "$commits")"
+    if [[ -n "$unverified" ]]; then
+        echo "PR #$PR_NUM has commits without a verified signature:"
+        echo "$unverified"
+        return 1
+    fi
+}
+
+echo "Verifying commit signatures..."
+check_signatures || exit 1
+
 nr_commits=$(git log --pretty=oneline HEAD..FETCH_HEAD | wc -l)
 
 closes="${NL}${NL}Closes ${PROJECT}#${PR_NUM}${NL}"
@@ -126,11 +166,11 @@ if [[ -n "$SQUASH" ]]; then
             exit 1
         fi
     fi
-    git commit --author="$author" -m "$PR_TITLE" -m "${descr}${closes}"
+    git commit -S --author="$author" -m "$PR_TITLE" -m "${descr}${closes}"
 elif [[ $nr_commits == 1 ]]; then
     commit=$(git log --pretty=oneline HEAD..FETCH_HEAD | awk '{print $1}')
     message="$(git log -1 "$commit" --format="format:%s%n%n%b")"
-    if ! git cherry-pick "$commit"; then
+    if ! git cherry-pick -S "$commit"; then
         echo "Cherry-pick failed. You are now in a subshell. Either resolve with git cherry-pick --continue or git cherry-pick --abort, then exit the subshell"
         head_before="$(git rev-parse HEAD)"
         bash
@@ -139,10 +179,10 @@ elif [[ $nr_commits == 1 ]]; then
             exit 1
         fi
     fi
-    git commit --amend -m "${message}${closes}"
+    git commit -S --amend -m "${message}${closes}"
 else
-    git merge --no-ff --log=1000 FETCH_HEAD -m "Merge '$PR_TITLE' from $USER_NAME" -m "${PR_DESCR}${closes}"
+    git merge -S --no-ff --log=1000 FETCH_HEAD -m "Merge '$PR_TITLE' from $USER_NAME" -m "${PR_DESCR}${closes}"
 fi
 # commentChar=auto keeps the editor's cleanup from eating lines of the pull
 # request description that start with a '#', e.g. markdown headings
-git -c core.commentChar=auto commit --amend # for a manual double-check
+git -c core.commentChar=auto commit -S --amend # for a manual double-check
