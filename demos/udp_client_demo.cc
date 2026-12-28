@@ -20,8 +20,12 @@
  */
 
 #include <seastar/core/app-template.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/seastar.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/core/timer.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/net/api.hh>
 #include <iostream>
 
@@ -36,6 +40,9 @@ private:
     uint64_t n_received {};
     uint64_t n_failed {};
     timer<> _stats_timer;
+    bool _stopping = false;
+    future<> _sender = make_ready_future<>();
+    future<> _receiver = make_ready_future<>();
 public:
     void start(ipv4_addr server_addr) {
         std::cout << "Sending to " << server_addr << std::endl;
@@ -53,7 +60,7 @@ public:
         _stats_timer.arm_periodic(1s);
 
         // Run sender in background.
-        (void)keep_doing([this, server_addr] {
+        _sender = do_until([this] { return _stopping; }, [this, server_addr] {
             return _chan.send(server_addr, "hello!\n")
                 .then_wrapped([this] (auto&& f) {
                     try {
@@ -66,24 +73,39 @@ public:
         });
 
         // Run receiver in background.
-        (void)keep_doing([this] {
+        _receiver = keep_doing([this] {
             return _chan.receive().then([this] (auto) {
                 n_received++;
             });
+        }).handle_exception([] (std::exception_ptr) {
+            // receive() fails when the channel is shut down, that's how the loop stops
         });
+    }
+
+    future<> stop() {
+        _stopping = true;
+        _stats_timer.cancel();
+        _chan.shutdown_input();
+        _chan.shutdown_output();
+        return when_all(std::move(_sender), std::move(_receiver)).discard_result();
     }
 };
 
 namespace bpo = boost::program_options;
 
 int main(int ac, char ** av) {
-    client _client;
     app_template app;
     app.add_options()
         ("server", bpo::value<std::string>(), "Server address")
+        ("duration", bpo::value<unsigned>()->default_value(10), "Time to run for, in seconds")
         ;
-    return app.run_deprecated(ac, av, [&_client, &app] {
-        auto&& config = app.configuration();
-        _client.start(config["server"].as<std::string>());
+    return app.run(ac, av, [&app] {
+        return seastar::async([&app] {
+            client _client;
+            auto&& config = app.configuration();
+            _client.start(config["server"].as<std::string>());
+            sleep(std::chrono::seconds(config["duration"].as<unsigned>())).get();
+            _client.stop().get();
+        });
     });
 }
