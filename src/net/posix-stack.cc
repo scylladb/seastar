@@ -907,7 +907,7 @@ posix_server_socket_impl::distribute(pollable_fd fd, socket_address sa, std::opt
     auto cpu = cth.cpu();
     if (cpu == this_shard_id()) {
         auto csi = make_maybe_proxied_connected_socket_impl(
-            sa.family(),
+            _sa.family(),
             _protocol,
             std::move(fd),
             std::move(cth),
