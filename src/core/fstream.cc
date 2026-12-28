@@ -578,7 +578,7 @@ public:
 
     // Used by the path-based factory to open the device asynchronously.
     static future<file_desc> open(std::filesystem::path path, int flags) {
-        auto sr = co_await engine()._thread_pool->submit<syscall_result<int>>(
+        auto sr = co_await thread_pool::local().submit<syscall_result<int>>(
                 internal::thread_pool_submit_reason::file_operation, [path = std::move(path), flags] {
             return wrap_syscall<int>(::open(path.c_str(), flags | O_CLOEXEC | O_NONBLOCK));
         });
