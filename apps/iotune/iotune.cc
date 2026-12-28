@@ -37,8 +37,7 @@
 #include <fstream>
 #include <wordexp.h>
 #include <yaml-cpp/yaml.h>
-#include <fmt/printf.h>
-#include <fmt/ranges.h>
+#include <seastar/core/internal/fmt.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/thread.hh>

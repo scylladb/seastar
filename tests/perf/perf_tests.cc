@@ -36,7 +36,7 @@ using namespace seastar;
 #include <string_view>
 #include <array>
 
-#include <fmt/ostream.h>
+#include <seastar/core/internal/fmt.hh>
 
 #include <seastar/core/app-template.hh>
 #include <seastar/core/thread.hh>
