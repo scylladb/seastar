@@ -31,10 +31,14 @@
 #include <execinfo.h>
 #define HAVE_EXECINFO
 #endif
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iosfwd>
 #include <memory>
 #include <source_location>
 #include <variant>
+#endif
 #include <boost/container/static_vector.hpp>
 #include <seastar/core/internal/fmt.hh>
 

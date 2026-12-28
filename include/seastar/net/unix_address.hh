@@ -20,8 +20,12 @@
  */
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iosfwd>
 #include <string>
+#endif
 
 namespace seastar {
 /*!

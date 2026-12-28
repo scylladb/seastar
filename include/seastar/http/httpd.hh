@@ -21,11 +21,15 @@
 
 #pragma once
 
+#include <cctype>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
 #include <limits>
-#include <cctype>
 #include <vector>
 #include <optional>
+#endif
 #include <boost/intrusive/list.hpp>
 #include <seastar/http/request_parser.hh>
 #include <seastar/http/request.hh>
@@ -33,7 +37,11 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/queue.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <list>
+#endif
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/shared_future.hh>

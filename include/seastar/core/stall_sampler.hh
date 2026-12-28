@@ -25,7 +25,11 @@
 #include <seastar/core/future.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iosfwd>
+#endif
 
 // Instrumentation to detect context switches during reactor execution
 // and associated stall time, intended for use in tests

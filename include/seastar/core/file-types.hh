@@ -25,7 +25,11 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <linux/fs.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <type_traits>
+#endif
 
 #include <seastar/util/bool_class.hh>
 

@@ -28,13 +28,17 @@
 // Similar to libstdc++'s std::deque, except that it uses a single level
 // store, and so is more efficient for simple stored items.
 
+#include <cstddef>
 #include <sys/types.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #include <type_traits>
-#include <cstddef>
 #include <iterator>
 #include <utility>
 #include <memory>
+#endif
 
 #include <seastar/core/bitops.hh>
 

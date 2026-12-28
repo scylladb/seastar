@@ -25,7 +25,11 @@
 #include <seastar/util/std-compat.hh>
 #include <setjmp.h>
 #include <ucontext.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
+#endif
 
 namespace seastar {
 /// Clock used for scheduling threads

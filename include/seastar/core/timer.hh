@@ -26,8 +26,12 @@
 #include <seastar/core/timer-set.hh>
 #include <seastar/util/assert.hh>
 #include <boost/intrusive/list.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <optional>
+#endif
 
 /// \file
 

@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <vector>
+#endif
 
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>

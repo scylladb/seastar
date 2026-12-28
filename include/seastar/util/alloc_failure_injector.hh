@@ -21,8 +21,12 @@
 
 #pragma once
 
-#include <limits>
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <limits>
+#endif
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/util/critical_alloc_section.hh>
 

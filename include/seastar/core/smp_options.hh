@@ -23,7 +23,11 @@
 
 #include <seastar/core/resource.hh>
 #include <seastar/util/program-options.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <string>
+#endif
 
 /// \file
 

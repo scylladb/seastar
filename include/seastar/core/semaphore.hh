@@ -28,10 +28,14 @@
 #include <seastar/core/timed_out_error.hh>
 #include <seastar/core/abort_on_expiry.hh>
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#endif
 
 namespace seastar {
 

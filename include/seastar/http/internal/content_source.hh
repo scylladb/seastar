@@ -28,7 +28,11 @@
 #include <seastar/http/common.hh>
 #include <seastar/http/exception.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <system_error>
+#endif
 
 namespace seastar {
 

@@ -23,10 +23,14 @@
 #pragma once
 
 #include <signal.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
+#endif
 #include <linux/perf_event.h>
 #include <seastar/core/posix.hh>
 #include <seastar/core/metrics_registration.hh>

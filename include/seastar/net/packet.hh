@@ -25,14 +25,18 @@
 #include <seastar/core/temporary_buffer.hh>
 #include <seastar/net/const.hh>
 #include <seastar/util/assert.hh>
+#include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <span>
 #include <algorithm>
-#include <cstdint>
 #include <functional>
 #include <iosfwd>
 #include <memory>
 #include <optional>
 #include <vector>
+#endif
 
 namespace seastar {
 

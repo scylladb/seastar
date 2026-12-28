@@ -22,9 +22,13 @@
 #pragma once
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #include <iterator>
 #include <type_traits>
+#endif
 #include <seastar/util/assert.hh>
 
 namespace seastar {

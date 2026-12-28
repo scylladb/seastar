@@ -24,7 +24,11 @@
 #include <seastar/json/formatter.hh>
 #include <seastar/http/routes.hh>
 #include <seastar/http/transformers.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <string>
+#endif
 #include <seastar/util/noncopyable_function.hh>
 
 namespace seastar {

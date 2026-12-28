@@ -31,7 +31,11 @@
 #pragma once
 
 #include <seastar/core/sstring.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <string_view>
+#endif
 #include <strings.h>
 #include <seastar/http/common.hh>
 #include <seastar/http/mime_types.hh>

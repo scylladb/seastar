@@ -24,10 +24,14 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/util/assert.hh>
-#include <cstddef>
 #include <cstdint>
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <span>
 #include <vector>
+#endif
 #include <sys/types.h>
 #include <sys/socket.h>
 

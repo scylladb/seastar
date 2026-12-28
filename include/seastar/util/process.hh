@@ -23,9 +23,13 @@
 #pragma once
 
 #include <sys/types.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <filesystem>
 #include <variant>
 #include <vector>
+#endif
 #include <seastar/core/iostream.hh>
 #include <seastar/core/posix.hh>
 #include <seastar/core/sstring.hh>

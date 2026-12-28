@@ -33,9 +33,13 @@
 // transfer_pass1() simply moves the objects and destroys the source, and
 // transfer_pass2() does nothing.
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
 #include <type_traits>
 #include <utility>
+#endif
 
 namespace seastar {
 

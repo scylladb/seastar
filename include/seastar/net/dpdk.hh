@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
+#endif
 #include <seastar/net/config.hh>
 #include <seastar/net/net.hh>
 #include <seastar/core/sstring.hh>

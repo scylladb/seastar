@@ -21,9 +21,13 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <mutex>
 #include <condition_variable>
 #include <optional>
+#endif
 
 namespace seastar {
 

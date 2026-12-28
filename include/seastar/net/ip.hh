@@ -22,10 +22,14 @@
 
 #pragma once
 
-#include <unordered_map>
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <unordered_map>
 #include <list>
 #include <chrono>
+#endif
 
 #include <seastar/util/internal/array_map.hh>
 #include <seastar/net/byteorder.hh>

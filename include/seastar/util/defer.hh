@@ -21,9 +21,13 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <type_traits>
 #include <utility>
+#endif
 
 
 #ifdef SEASTAR_DEFERRED_ACTION_REQUIRE_NOEXCEPT

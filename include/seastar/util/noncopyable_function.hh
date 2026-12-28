@@ -23,11 +23,15 @@
 
 #include <seastar/util/used_size.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <utility>
 #include <type_traits>
 #include <functional>
 #include <array>
+#endif
 
 namespace seastar {
 

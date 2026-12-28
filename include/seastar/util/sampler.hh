@@ -34,11 +34,15 @@
 
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <limits>
 #include <optional>
 #include <random>
+#endif
 
 // See also: https://perfetto.dev/docs/design-docs/heapprofd-sampling for more
 // background of how the sampler works

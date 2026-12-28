@@ -36,15 +36,19 @@
 #include <signal.h>
 #include <spawn.h>
 #include <unistd.h>
+#include <cstring>
 #include <cerrno>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <utility>
 #include <system_error>
 #include <chrono>
-#include <cstring>
 #include <functional>
 #include <memory>
 #include <set>
 #include <optional>
+#endif
 #include "abort_on_ebadf.hh"
 #include <seastar/core/sstring.hh>
 #include <seastar/net/socket_defs.hh>

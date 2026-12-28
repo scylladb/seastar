@@ -22,11 +22,15 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <concepts>
-#include <cstdint>
+#endif
 
 namespace seastar {
 namespace internal {

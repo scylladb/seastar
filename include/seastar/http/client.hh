@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <array>
 #include <chrono>
+#endif
 #include <boost/intrusive/list.hpp>
 #include <seastar/net/api.hh>
 #include <seastar/http/common.hh>

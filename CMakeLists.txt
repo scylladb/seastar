@@ -155,6 +155,9 @@ cmake_dependent_option (Seastar_MODULE
   "Build a C++20 module instead of a traditional library" OFF
   "CMAKE_VERSION VERSION_GREATER_EQUAL 3.26;CMAKE_CXX_STANDARD GREATER_EQUAL 20" OFF)
 
+option (Seastar_IMPORT_STD
+  "Seastar's public headers pull in the standard library via `import std;` instead of textual includes" OFF)
+
 option (Seastar_IMPORT_FMT
   "Seastar and its consumers pull in fmt via `import fmt;` instead of textual includes" OFF)
 if (Seastar_IMPORT_FMT AND CMAKE_VERSION VERSION_LESS 3.28)
@@ -1081,6 +1084,18 @@ endif ()
 if (Seastar_LOGGER_COMPILE_TIME_FMT)
   target_compile_definitions (seastar
     PUBLIC SEASTAR_LOGGER_COMPILE_TIME_FMT)
+endif ()
+
+if (Seastar_IMPORT_STD)
+  # Tell external consumers to import the standard library as a module, through
+  # pkg-config and the installed CMake package. The consumer has to build the
+  # std module and to tell the compiler where it is, for example with Clang's
+  # -fmodule-file=std=<path>. As with SEASTAR_IMPORT_FMT below, Seastar's own
+  # targets aren't affected; see Seastar_CXX_FLAGS for that.
+  target_compile_definitions (seastar
+    PUBLIC
+      $<INSTALL_INTERFACE:SEASTAR_IMPORT_STD>)
+  set (Seastar_PC_IMPORT_STD_CFLAGS "-DSEASTAR_IMPORT_STD")
 endif ()
 
 if (Seastar_IMPORT_FMT)

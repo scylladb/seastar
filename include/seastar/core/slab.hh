@@ -24,8 +24,12 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <vector>
 #include <algorithm>
+#endif
 #include <seastar/core/metrics.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/memory.hh>

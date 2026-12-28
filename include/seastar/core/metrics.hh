@@ -22,6 +22,9 @@
 #pragma once
 
 #include <cmath>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <functional>
 #include <limits>
@@ -29,6 +32,7 @@
 #include <optional>
 #include <type_traits>
 #include <variant>
+#endif
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>

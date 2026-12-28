@@ -21,7 +21,11 @@
 
 #pragma once
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
+#endif
 
 namespace seastar {
 

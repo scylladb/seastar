@@ -26,7 +26,11 @@
 #include <seastar/http/common.hh>
 
 #include <seastar/core/sstring.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <vector>
+#endif
 
 namespace seastar {
 

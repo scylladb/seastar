@@ -27,10 +27,14 @@
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/util/assert.hh>
 
-#include <chrono>
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <chrono>
 #include <optional>
 #include <queue>
+#endif
 #include <seastar/core/internal/fmt.hh>
 
 namespace bi = boost::intrusive;

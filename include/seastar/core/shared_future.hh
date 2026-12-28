@@ -26,8 +26,12 @@
 #include <seastar/core/abortable_fifo.hh>
 #include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/timed_out_error.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <optional>
+#endif
 
 namespace seastar {
 

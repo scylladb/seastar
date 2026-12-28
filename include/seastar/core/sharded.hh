@@ -32,10 +32,14 @@
 #include <seastar/util/assert.hh>
 #include <seastar/util/log.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <functional>
 #include <ranges>
 #include <type_traits>
+#endif
 
 /// \defgroup smp-module Multicore
 ///

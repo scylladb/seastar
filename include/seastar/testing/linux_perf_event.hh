@@ -28,7 +28,11 @@
 
 
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <utility>
+#endif
 #include <unistd.h>
 
 struct perf_event_attr; // from <linux/perf_event.h>

@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <atomic>
 #include <memory>
+#endif
 
 #include <seastar/core/internal/fmt.hh>
 

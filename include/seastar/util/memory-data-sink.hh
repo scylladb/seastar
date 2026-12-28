@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
+#endif
 #include <seastar/core/iostream.hh>
 
 namespace seastar {

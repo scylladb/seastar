@@ -31,7 +31,11 @@
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/util/tuple_utils.hh>
 #include <seastar/core/internal/fmt.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <vector>
+#endif
 #include <boost/container/static_vector.hpp>
 
 namespace seastar {

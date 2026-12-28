@@ -31,7 +31,11 @@
 #include <seastar/util/log.hh>
 #include <seastar/core/deleter.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
+#endif
 
 namespace seastar {
 

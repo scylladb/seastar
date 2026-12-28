@@ -22,7 +22,11 @@
 #pragma once
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
+#endif
 
 namespace seastar {
 

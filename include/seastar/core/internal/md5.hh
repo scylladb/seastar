@@ -21,10 +21,14 @@
 
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
+#include <array>
+#endif
 
 namespace seastar::internal::crypto {
 

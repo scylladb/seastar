@@ -27,10 +27,14 @@
 #include <seastar/util/optimized_optional.hh>
 
 #include <boost/intrusive/list.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <optional>
 #include <type_traits>
 #include <utility>
+#endif
 
 namespace bi = boost::intrusive;
 

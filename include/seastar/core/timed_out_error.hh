@@ -23,7 +23,11 @@
 #pragma once
 
 #include <seastar/core/internal/fmt.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
+#endif
 
 namespace seastar {
 

@@ -21,10 +21,14 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <iostream>
 #include <optional>
 #include <type_traits>
+#endif
 #include <seastar/core/internal/fmt.hh>
 
 namespace seastar {

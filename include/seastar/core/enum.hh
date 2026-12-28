@@ -27,9 +27,13 @@
  * it possible to inherit from this type to
  */
 
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <type_traits>
 #include <functional>
-#include <cstddef>
+#endif
 
 namespace seastar {
 

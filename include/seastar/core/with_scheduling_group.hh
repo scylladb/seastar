@@ -24,8 +24,12 @@
 
 #include <seastar/core/future.hh>
 #include <seastar/core/make_task.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <tuple>
 #include <utility>
+#endif
 
 namespace seastar {
 

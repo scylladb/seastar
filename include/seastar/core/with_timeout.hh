@@ -23,7 +23,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
+#endif
 
 #include <seastar/core/future.hh>
 #include <seastar/core/timed_out_error.hh>

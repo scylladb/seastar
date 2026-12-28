@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <functional>
+#endif
 #include <seastar/core/future.hh>
 #include <seastar/util/assert.hh>
 #include <seastar/util/defer.hh>

@@ -21,12 +21,20 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iosfwd>
+#endif
 #include <sys/types.h>
 #include <netinet/in.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <optional>
 #include <stdexcept>
 #include <vector>
+#endif
 
 #include <seastar/core/future.hh>
 #include <seastar/core/internal/fmt.hh>

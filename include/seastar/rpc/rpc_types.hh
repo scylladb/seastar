@@ -25,9 +25,13 @@
 
 #include <seastar/net/api.hh>
 #include <seastar/core/shared_ptr.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <stdexcept>
 #include <string>
 #include <any>
+#endif
 #include <boost/intrusive/slist.hpp>
 #include <seastar/util/variant_utils.hh>
 #include <seastar/core/timer.hh>

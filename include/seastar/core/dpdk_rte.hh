@@ -19,8 +19,12 @@
 
 #ifdef SEASTAR_HAVE_DPDK
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <bitset>
 #include <optional>
+#endif
 #include <rte_config.h>
 #include <rte_ethdev.h>
 #include <rte_version.h>

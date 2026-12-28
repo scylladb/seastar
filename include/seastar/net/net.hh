@@ -30,8 +30,12 @@
 #include <seastar/net/packet.hh>
 #include <seastar/net/const.hh>
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <map>
 #include <unordered_map>
+#endif
 
 namespace seastar {
 

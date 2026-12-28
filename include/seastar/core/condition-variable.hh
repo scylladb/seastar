@@ -22,9 +22,13 @@
 #pragma once
 
 #include <boost/intrusive/list.hpp>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <chrono>
 #include <exception>
 #include <functional>
+#endif
 
 #include <seastar/core/future.hh>
 #include <seastar/core/coroutine.hh>

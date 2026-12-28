@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <unordered_map>
+#endif
 
 #include <seastar/http/matchrules.hh>
 #include <seastar/http/handlers.hh>

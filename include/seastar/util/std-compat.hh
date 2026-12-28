@@ -23,6 +23,9 @@
 
 
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #if __has_include(<memory_resource>)
 #include <memory_resource>
 #else
@@ -33,6 +36,7 @@ namespace std::pmr {
 #endif
 
 #include <source_location>
+#endif
 
 // Defining SEASTAR_ASAN_ENABLED in here is a bit of a hack, but
 // convenient since it is build system independent and in practice

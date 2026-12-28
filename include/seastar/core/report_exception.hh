@@ -21,8 +21,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <string_view>
+#endif
 
 namespace seastar {
 

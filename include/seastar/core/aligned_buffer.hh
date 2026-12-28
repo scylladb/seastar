@@ -20,7 +20,11 @@
  */
 #pragma once
 #include <stdlib.h>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
+#endif
 
 namespace seastar {
 

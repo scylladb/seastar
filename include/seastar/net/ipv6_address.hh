@@ -25,7 +25,11 @@
 #include <seastar/net/socket_defs.hh>
 #include <seastar/core/byteorder.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <array>
+#endif
 
 namespace seastar {
 

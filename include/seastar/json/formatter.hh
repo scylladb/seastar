@@ -21,9 +21,13 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <ranges>
 #include <tuple>
 #include <sstream>
+#endif
 
 #include <seastar/core/loop.hh>
 #include <seastar/core/sstring.hh>

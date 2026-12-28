@@ -10,7 +10,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <string_view>
+#endif
 
 namespace seastar {
 

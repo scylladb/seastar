@@ -23,11 +23,15 @@
 
 #include <seastar/core/sstring.hh>
 #include <seastar/util/variant_utils.hh>
+#include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <algorithm>
 #include <concepts>
-#include <cstddef>
 #include <stdexcept>
 #include <type_traits>
+#endif
 
 namespace seastar {
 

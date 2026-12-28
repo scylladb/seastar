@@ -44,7 +44,11 @@
 #pragma once
 
 #include <cstdint>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <span>
+#endif
 
 namespace seastar {
 

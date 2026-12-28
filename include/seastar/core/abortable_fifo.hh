@@ -26,9 +26,13 @@
 #include <seastar/core/chunked_fifo.hh>
 #include <seastar/util/assert.hh>
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
 #include <optional>
 #include <type_traits>
+#endif
 
 namespace seastar {
 

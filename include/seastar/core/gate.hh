@@ -25,9 +25,13 @@
 
 #include <seastar/core/future.hh>
 #include <seastar/util/assert.hh>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <optional>
 #include <utility>
+#endif
 
 #ifdef SEASTAR_DEBUG
 #define SEASTAR_GATE_HOLDER_DEBUG

@@ -46,7 +46,11 @@
 // cause the sanitizer not to generate runtime alignment checks for this
 // access.
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <type_traits>
+#endif
 
 namespace seastar {
 

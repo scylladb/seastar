@@ -21,7 +21,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <ranges>
+#endif
 
 #include <boost/container/small_vector.hpp>
 

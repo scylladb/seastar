@@ -22,10 +22,14 @@
 #pragma once
 
 #include <cassert>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
+#endif
 #include <boost/intrusive/list.hpp>
 #include <seastar/core/future.hh>
 #include <seastar/core/seastar.hh>

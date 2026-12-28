@@ -17,7 +17,11 @@
  */
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <memory>
+#endif
 #include <seastar/net/net.hh>
 #include <seastar/net/packet.hh>
 

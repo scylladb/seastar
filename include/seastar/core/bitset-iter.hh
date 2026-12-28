@@ -14,8 +14,12 @@
 #pragma once
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <bitset>
 #include <limits>
+#endif
 
 namespace seastar {
 

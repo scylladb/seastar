@@ -22,8 +22,12 @@
 #pragma once
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <concepts>
 #include <tuple>
+#endif
 #include <seastar/core/coroutine.hh>
 
 namespace seastar::coroutine {

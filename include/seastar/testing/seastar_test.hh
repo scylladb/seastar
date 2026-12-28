@@ -22,8 +22,12 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <exception>
 #include <string_view>
+#endif
 #include <boost/test/unit_test.hpp> // IWYU pragma: export
 #include <seastar/core/future.hh>
 #include <seastar/testing/entry_point.hh> // IWYU pragma: keep

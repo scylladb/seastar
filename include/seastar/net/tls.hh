@@ -20,12 +20,16 @@
  */
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
 #include <optional>
 #include <unordered_set>
 #include <map>
 #include <any>
 #include <string_view>
+#endif
 #include <seastar/core/internal/fmt.hh>
 
 #include <seastar/core/future.hh>

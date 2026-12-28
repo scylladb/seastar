@@ -22,7 +22,11 @@
 
 #pragma once
 
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <functional>
+#endif
 
 #include <seastar/core/future.hh> // IWYU pragma: keep
 #include <seastar/core/thread.hh>

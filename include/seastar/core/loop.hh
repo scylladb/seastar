@@ -23,10 +23,14 @@
 #pragma once
 
 #include <cstddef>
+#ifdef SEASTAR_IMPORT_STD
+import std;
+#else
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <type_traits>
+#endif
 #include <boost/container/small_vector.hpp>
 #include <seastar/core/future.hh>
 #include <seastar/core/task.hh>
