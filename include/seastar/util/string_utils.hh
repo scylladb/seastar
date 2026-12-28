@@ -31,6 +31,7 @@
 #pragma once
 
 
+#include <cctype>
 #include <seastar/core/sstring.hh>
 
 namespace seastar {

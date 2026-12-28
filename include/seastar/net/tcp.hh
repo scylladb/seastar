@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cerrno>
 #include <unordered_map>
 #include <deque>
 #include <chrono>

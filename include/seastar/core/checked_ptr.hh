@@ -23,6 +23,7 @@
 
 /// \file
 /// \brief Contains a seastar::checked_ptr class implementation.
+#include <cstddef>
 #include <exception>
 #include <memory>
 

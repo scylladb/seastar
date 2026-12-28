@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cassert>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>

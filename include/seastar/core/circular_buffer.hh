@@ -23,6 +23,7 @@
 
 #include <seastar/core/transfer.hh>
 #include <seastar/core/bitops.hh>
+#include <cstddef>
 #include <concepts>
 #include <memory>
 #include <algorithm>

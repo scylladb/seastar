@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <algorithm>
 #include <iterator>
 #include <type_traits>

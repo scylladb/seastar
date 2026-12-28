@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <chrono>
 #include <time.h>
 #include <seastar/util/assert.hh>

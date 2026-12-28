@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <sys/types.h>
 #include <exception>
 
 namespace seastar {
