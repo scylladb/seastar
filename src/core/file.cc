@@ -160,7 +160,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options
 }
 
 posix_file_impl::~posix_file_impl() {
-    if (_refcount && _refcount->fetch_add(-1, std::memory_order_relaxed) != 1) {
+    if (_refcount && _refcount->fetch_add(-1, std::memory_order_acq_rel) != 1) {
         return;
     }
     delete _refcount;
@@ -424,7 +424,7 @@ posix_file_impl::close() noexcept {
     }
     auto fd = _fd;
     _fd = -1;  // Prevent a concurrent close (which is illegal) from closing another file's fd
-    if (_refcount && _refcount->fetch_add(-1, std::memory_order_relaxed) != 1) {
+    if (_refcount && _refcount->fetch_add(-1, std::memory_order_acq_rel) != 1) {
         _refcount = nullptr;
         return make_ready_future<>();
     }
@@ -1144,7 +1144,7 @@ append_challenged_posix_file_impl::close() noexcept {
 
 template <typename FileImpl>
 posix_file_handle_impl<FileImpl>::~posix_file_handle_impl() {
-    if (_refcount && _refcount->fetch_add(-1, std::memory_order_relaxed) == 1) {
+    if (_refcount && _refcount->fetch_add(-1, std::memory_order_acq_rel) == 1) {
         ::close(_fd);
         delete _refcount;
     }
