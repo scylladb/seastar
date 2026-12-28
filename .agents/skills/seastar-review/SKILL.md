@@ -53,8 +53,9 @@ example:
   `data_sink_impl`, `file_impl`, `net::network_stack`). Existing
   implementations stop compiling or silently stop overriding.
 - Tightening a concept or `requires` clause on a public template.
-- Removing an `#include` from a public header that callers are likely to
-  rely on transitively (lower severity; mention it, don't block on it).
+- Moving a public symbol to a different header (e.g. when splitting a
+  header) without including the new header from the original one. Code that
+  includes the original header must still see the symbol.
 - Changing documented behavior (semantics, ordering, thread/shard affinity,
   exception types thrown) even when the code still compiles.
 
@@ -71,6 +72,12 @@ Acceptable ways to evolve an API, which the reviewer should suggest:
 Not subject to this rule (do not flag): symbols in internal namespaces,
 `api_vN` namespaces, headers under `include/seastar/**/internal/`, anything
 in `src/`, tests, apps and demos, and private class members.
+
+Also not subject to this rule: transitive includes. Applications must
+include what they use, so don't flag, or ask to document, the removal of an
+`#include` from a public header (including its replacement by a forward
+declaration), unless the included header provides symbols that were moved
+out of the including header, as above.
 
 ## 2. Export public symbols from the C++ module
 
