@@ -924,6 +924,113 @@ export namespace fmt {
 template <>
 struct formatter<std::exception_ptr>;
 
+template <>
+struct formatter<seastar::fair_queue_ticket>;
+
+template <>
+struct formatter<seastar::frame>;
+
+template <>
+struct formatter<seastar::http::reply>;
+
+template <>
+struct formatter<seastar::http::reply::status_type>;
+
+template <>
+struct formatter<seastar::http::request>;
+
+template <>
+struct formatter<seastar::httpd::base_exception>;
+
+template <>
+struct formatter<seastar::ipv4_addr>;
+
+template <>
+struct formatter<seastar::ipv6_addr>;
+
+template <>
+struct formatter<seastar::log_level>;
+
+template <>
+struct formatter<seastar::net::ethernet_address>;
+
+template <>
+struct formatter<seastar::net::inet_address>;
+
+template <>
+struct formatter<seastar::net::inet_address::family>;
+
+template <>
+struct formatter<seastar::rpc::connection_id>;
+
+template <>
+struct formatter<seastar::simple_backtrace>;
+
+template <>
+struct formatter<seastar::socket_address>;
+
+template <>
+struct formatter<seastar::task_entry>;
+
+template <>
+struct formatter<seastar::tasktrace>;
+
+template <>
+struct formatter<seastar::tls::subject_alt_name>;
+
+template <>
+struct formatter<seastar::tls::subject_alt_name::value_type>;
+
+template <>
+struct formatter<seastar::tls::subject_alt_name_type>;
+
+template <>
+struct formatter<seastar::tls::tls_version>;
+
+#if SEASTAR_FMT_VERSION < 100000
+
+template <>
+struct formatter<seastar::abort_requested_exception>;
+
+template <>
+struct formatter<seastar::timed_out_error>;
+
+template <std::derived_from<seastar::rpc::error> T>
+struct formatter<T>;
+
+#endif
+
+template <typename char_type, typename Size, Size max_size, bool NulTerminate>
+struct formatter<seastar::basic_sstring<char_type, Size, max_size, NulTerminate>>;
+
+template <typename Tag>
+struct formatter<seastar::bool_class<Tag>>;
+
+template <typename T>
+struct formatter<seastar::lazy_deref_wrapper<T>>;
+
+template <typename Func>
+struct formatter<seastar::lazy_eval<Func>>;
+
+template <typename T>
+struct formatter<seastar::lw_shared_ptr<T>>;
+
+template <typename T>
+struct formatter<seastar::optimized_optional<T>>;
+
+template <typename T>
+struct formatter<seastar::rpc::optional<T>>;
+
+template <typename T>
+struct formatter<seastar::shared_ptr<T>>;
+
+#if SEASTAR_FMT_VERSION >= 110000
+
+template <typename char_type, typename Size, Size max_size, bool NulTerminate>
+struct range_format_kind<seastar::basic_sstring<char_type, Size, max_size, NulTerminate>, char_type>;
+
+#endif
+
 }
 
 export namespace std {
@@ -943,7 +1050,49 @@ struct hash<seastar::net::inet_address>;
 template <>
 struct hash<seastar::rpc::connection_id>;
 
+template <>
+struct hash<seastar::scheduling_group>;
+
+template <>
+struct hash<seastar::rpc::streaming_domain_type>;
+
+template <>
+struct hash<seastar::net::ipv4_address>;
+
+template <>
+struct hash<seastar::net::ipv6_address>;
+
+template <>
+struct hash<seastar::unix_domain_addr>;
+
+template <>
+struct hash<seastar::transport>;
+
+template <>
+struct hash<seastar::simple_backtrace>;
+
+template <>
+struct hash<seastar::tasktrace>;
+
 template<typename T, typename... Args>
 class coroutine_traits<seastar::future<T>, Args...>;
+
+template <typename char_type, typename size_type, size_type max_size, bool NulTerminate>
+struct hash<seastar::basic_sstring<char_type, size_type, max_size, NulTerminate>>;
+
+template <typename T>
+struct hash<seastar::checked_ptr<T>>;
+
+template <typename T>
+struct hash<seastar::lw_shared_ptr<T>>;
+
+template <typename T>
+struct hash<seastar::shared_ptr<T>>;
+
+template <size_t I, typename... T>
+struct tuple_element<I, seastar::rpc::tuple<T...>>;
+
+template <typename... T>
+struct tuple_size<seastar::rpc::tuple<T...>>;
 
 }
