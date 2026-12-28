@@ -21,5 +21,3 @@ elseif (CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
 endif ()
 
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
-# C++ extension does work with C++ module support so far
-set (CMAKE_CXX_EXTENSIONS OFF)
