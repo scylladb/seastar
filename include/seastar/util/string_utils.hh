@@ -63,7 +63,7 @@ struct case_insensitive_cmp {
 
 struct case_insensitive_hash {
     size_t operator()(sstring s) const {
-        std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+        std::transform(s.begin(), s.end(), s.begin(), [](char c) { return ::tolower(c); });
         return std::hash<sstring>()(s);
     }
 };
