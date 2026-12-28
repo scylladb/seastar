@@ -194,7 +194,7 @@ public:
     static void move_connected_socket(int protocol, socket_address sa, pollable_fd fd, socket_address addr, conntrack::handle handle, std::optional<proxy_data> addr_data_opt, std::pmr::polymorphic_allocator<char>* allocator);
 
     template <typename T>
-    friend class std::hash;
+    friend struct std::hash;
 };
 
 class posix_server_socket_impl : public server_socket_impl {
