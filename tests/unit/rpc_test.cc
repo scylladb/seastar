@@ -22,8 +22,8 @@
 #include <numeric>
 
 #include "loopback_socket.hh"
-#include "seastar/core/condition-variable.hh"
-#include "seastar/core/temporary_buffer.hh"
+#include <seastar/core/condition-variable.hh>
+#include <seastar/core/temporary_buffer.hh>
 #include <seastar/rpc/rpc.hh>
 #include <seastar/rpc/rpc_types.hh>
 #include <seastar/rpc/lz4_compressor.hh>
