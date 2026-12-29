@@ -475,6 +475,7 @@ receive_negotiation_frame(Connection& c, input_stream<char>& in) {
             }
             c.get_stats_internal().received_messages++;
             c.get_stats_internal().received_bytes += sizeof(negotiation_frame) + len;
+            c.get_stats_internal().received_bytes_uncompressed += sizeof(negotiation_frame) + len;
             feature_map map;
             auto p = extra.get();
             auto end = p + extra.size();
@@ -679,6 +680,7 @@ future<> connection::handle_stream_frame() {
         }
         _stats.received_messages++;
         _stats.received_bytes += size;
+        _stats.received_bytes_uncompressed += uncompressed_size;
         return stream_process_incoming(std::move(*data));
     });
 }
@@ -1016,6 +1018,8 @@ struct client::metrics::domain {
             sm::description("Total number of messages received"), { domain_l }),
             sm::make_counter("received_bytes", std::bind(&domain::count_all, this, &stats::received_bytes),
             sm::description("Total number of bytes received (before decompression, if any)"), { domain_l }),
+            sm::make_counter("received_bytes_uncompressed", std::bind(&domain::count_all, this, &stats::received_bytes_uncompressed),
+            sm::description("Total number of bytes received, as they are after decompression"), { domain_l }),
             sm::make_counter("replied", std::bind(&domain::count_all, this, &stats::replied),
             sm::description("Total number of responses received"), { domain_l }),
             sm::make_counter("exception_received", std::bind(&domain::count_all, this, &stats::exception_received),
@@ -1061,6 +1065,7 @@ client::metrics::~metrics() {
     _domain.dead.sent_bytes_uncompressed += _c._stats.sent_bytes_uncompressed;
     _domain.dead.received_messages += _c._stats.received_messages;
     _domain.dead.received_bytes += _c._stats.received_bytes;
+    _domain.dead.received_bytes_uncompressed += _c._stats.received_bytes_uncompressed;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
@@ -1126,6 +1131,7 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
             }
             _stats.received_messages++;
             _stats.received_bytes += size;
+            _stats.received_bytes_uncompressed += uncompressed_size;
             if (it != _outstanding.end()) {
                 auto handler = std::move(it->second);
                 _outstanding.erase(it);
@@ -1365,6 +1371,7 @@ future<> server::connection::process() {
             } else {
                 _stats.received_messages++;
                 _stats.received_bytes += size;
+                _stats.received_bytes_uncompressed += uncompressed_size;
                 std::optional<rpc_clock_type::time_point> timeout;
                 if (expire && *expire) {
                     timeout = relative_timeout_to_absolute(std::chrono::milliseconds(*expire));

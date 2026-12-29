@@ -65,6 +65,8 @@ struct stats {
     counter_type sent_bytes_uncompressed = 0;
     // Bytes read from the socket, i.e. before decompression (if negotiated)
     counter_type received_bytes = 0;
+    // Same as above, but after decompression. Equals received_bytes if there's none
+    counter_type received_bytes_uncompressed = 0;
 };
 
 class connection_id {
