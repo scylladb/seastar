@@ -28,7 +28,7 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/app-template.hh>
-#include "demo.json.hh"
+#include <demo.json.hh>
 #include <seastar/http/api_docs.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/prometheus.hh>
