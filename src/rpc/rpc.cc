@@ -470,6 +470,7 @@ receive_negotiation_frame(Connection& c, input_stream<char>& in) {
                 c.get_logger()(c.peer_address(), "unexpected eof during negotiation frame");
                 return make_exception_future<feature_map>(closed_error());
             }
+            c.get_stats_internal().received_messages++;
             feature_map map;
             auto p = extra.get();
             auto end = p + extra.size();
@@ -667,6 +668,7 @@ future<> connection::handle_stream_frame() {
             _error = true;
             return make_ready_future<>();
         }
+        _stats.received_messages++;
         return stream_process_incoming(std::move(*data));
     });
 }
@@ -998,6 +1000,8 @@ struct client::metrics::domain {
             sm::description("Total number of messages sent"), { domain_l }),
             sm::make_counter("sent_bytes", std::bind(&domain::count_all, this, &stats::sent_bytes),
             sm::description("Total number of bytes sent (after compression, if any)"), { domain_l }),
+            sm::make_counter("received_messages", std::bind(&domain::count_all, this, &stats::received_messages),
+            sm::description("Total number of messages received"), { domain_l }),
             sm::make_counter("replied", std::bind(&domain::count_all, this, &stats::replied),
             sm::description("Total number of responses received"), { domain_l }),
             sm::make_counter("exception_received", std::bind(&domain::count_all, this, &stats::exception_received),
@@ -1040,6 +1044,7 @@ client::metrics::~metrics() {
     _domain.dead.exception_received += _c._stats.exception_received;
     _domain.dead.sent_messages += _c._stats.sent_messages;
     _domain.dead.sent_bytes += _c._stats.sent_bytes;
+    _domain.dead.received_messages += _c._stats.received_messages;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
@@ -1100,7 +1105,10 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
             auto it = _outstanding.find(std::abs(msg_id));
             if (!data) {
                 _error = true;
-            } else if (it != _outstanding.end()) {
+                continue;
+            }
+            _stats.received_messages++;
+            if (it != _outstanding.end()) {
                 auto handler = std::move(it->second);
                 _outstanding.erase(it);
                 (*handler)(*this, msg_id, std::move(data.value()));
@@ -1336,6 +1344,7 @@ future<> server::connection::process() {
                 _error = true;
                 continue;
             } else {
+                _stats.received_messages++;
                 std::optional<rpc_clock_type::time_point> timeout;
                 if (expire && *expire) {
                     timeout = relative_timeout_to_absolute(std::chrono::milliseconds(*expire));

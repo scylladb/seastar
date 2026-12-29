@@ -54,6 +54,7 @@ struct stats {
     counter_type pending = 0;
     counter_type exception_received = 0;
     counter_type sent_messages = 0;
+    counter_type received_messages = 0;
     counter_type wait_reply = 0;
     counter_type timeout = 0;
     counter_type delay_samples = 0;
