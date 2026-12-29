@@ -255,11 +255,13 @@ future<> connection::send_entry(outgoing_entry& d) noexcept {
                 d.buf.size -= sizeof(uint64_t);
             }
         }
-        return compress(std::move(d.buf)).then([this] (snd_buf buf) {
+        auto uncompressed_size = d.buf.size;
+        return compress(std::move(d.buf)).then([this, uncompressed_size] (snd_buf buf) {
             auto size = buf.size;
-            return send_buffer(std::move(buf)).then([this, size] {
+            return send_buffer(std::move(buf)).then([this, size, uncompressed_size] {
                 _stats.sent_messages++;
                 _stats.sent_bytes += size;
+                _stats.sent_bytes_uncompressed += uncompressed_size;
                 return _connected->write_buf.flush();
             });
         });
@@ -337,6 +339,7 @@ future<> connection::send_negotiation_frame(feature_map features) {
     return _connected->write_buf.write(std::move(reply)).then([this, size] {
         _stats.sent_messages++;
         _stats.sent_bytes += size;
+        _stats.sent_bytes_uncompressed += size;
         return _connected->write_buf.flush();
     });
 }
@@ -1007,6 +1010,8 @@ struct client::metrics::domain {
             sm::description("Total number of messages sent"), { domain_l }),
             sm::make_counter("sent_bytes", std::bind(&domain::count_all, this, &stats::sent_bytes),
             sm::description("Total number of bytes sent (after compression, if any)"), { domain_l }),
+            sm::make_counter("sent_bytes_uncompressed", std::bind(&domain::count_all, this, &stats::sent_bytes_uncompressed),
+            sm::description("Total number of bytes sent, as they were before compression"), { domain_l }),
             sm::make_counter("received_messages", std::bind(&domain::count_all, this, &stats::received_messages),
             sm::description("Total number of messages received"), { domain_l }),
             sm::make_counter("received_bytes", std::bind(&domain::count_all, this, &stats::received_bytes),
@@ -1053,6 +1058,7 @@ client::metrics::~metrics() {
     _domain.dead.exception_received += _c._stats.exception_received;
     _domain.dead.sent_messages += _c._stats.sent_messages;
     _domain.dead.sent_bytes += _c._stats.sent_bytes;
+    _domain.dead.sent_bytes_uncompressed += _c._stats.sent_bytes_uncompressed;
     _domain.dead.received_messages += _c._stats.received_messages;
     _domain.dead.received_bytes += _c._stats.received_bytes;
     _domain.dead.timeout += _c._stats.timeout;
