@@ -69,6 +69,8 @@ struct stats {
     counter_type received_bytes_uncompressed = 0;
     // Client only. Connection is established when the negotiation completes
     counter_type connects = 0;
+    // Counts failures to establish a connection (client only) and failures of established ones
+    counter_type connection_errors = 0;
 };
 
 class connection_id {

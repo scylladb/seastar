@@ -414,6 +414,10 @@ future<> connection::send(snd_buf buf, std::optional<rpc_clock_type::time_point>
             return send_entry(*p).then_wrapped([this, p = std::move(p)] (auto f) mutable {
                 if (f.failed()) {
                     f.ignore_ready_future();
+                    if (!_error) {
+                        // Otherwise the failure is the consequence of the connection being stopped or aborted
+                        _stats.connection_errors++;
+                    }
                     abort();
                 }
                 p->done.set_value();
@@ -1010,6 +1014,8 @@ struct client::metrics::domain {
             sm::description("Total number of clients"), { domain_l }),
             sm::make_counter("connects", std::bind(&domain::count_all, this, &stats::connects),
             sm::description("Total number of established connections"), { domain_l }),
+            sm::make_counter("connection_errors", std::bind(&domain::count_all, this, &stats::connection_errors),
+            sm::description("Total number of connections that failed to get established or were dropped because of an error"), { domain_l }),
             sm::make_counter("sent_messages", std::bind(&domain::count_all, this, &stats::sent_messages),
             sm::description("Total number of messages sent"), { domain_l }),
             sm::make_counter("sent_bytes", std::bind(&domain::count_all, this, &stats::sent_bytes),
@@ -1069,6 +1075,7 @@ client::metrics::~metrics() {
     _domain.dead.received_bytes += _c._stats.received_bytes;
     _domain.dead.received_bytes_uncompressed += _c._stats.received_bytes_uncompressed;
     _domain.dead.connects += _c._stats.connects;
+    _domain.dead.connection_errors += _c._stats.connection_errors;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
@@ -1163,6 +1170,10 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
         }
     } catch (...) {
         ep = std::current_exception();
+        if (!_error) {
+            // Otherwise the exception is the consequence of the connection being stopped or aborted
+            _stats.connection_errors++;
+        }
         if (_connected) {
             if (is_stream()) {
                 log_exception(*this, log_level::error, "client stream connection dropped", ep);
