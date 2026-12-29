@@ -447,6 +447,162 @@ SEASTAR_TEST_CASE(test_rpc_connect_abort) {
     });
 }
 
+static future<> test_rpc_client_stats(bool compress) {
+    auto factory = std::make_unique<cfactory>();
+    rpc_test_config cfg;
+    rpc::client_options co;
+    if (compress) {
+        cfg.server_options.compressor_factory = factory.get();
+        co.compressor_factory = factory.get();
+    }
+    return rpc_test_env<>::do_with_thread(cfg, [co, compress] (rpc_test_env<>& env) {
+        env.register_handler(1, [] (sstring s) {
+            return make_ready_future<sstring>(std::move(s));
+        }).get();
+        auto echo = env.proto().make_client<sstring (sstring)>(1);
+
+        test_rpc_proto::client c1(env.proto(), co, env.make_socket(), ipv4_addr());
+        auto stop = deferred_stop(c1);
+        // Compresses well, so that sizes before and after compression differ noticeably
+        sstring payload(4096, 'a');
+        auto fut = echo(c1, payload);
+        {
+            // The connection is not yet negotiated, so the request sits in the
+            // outgoing queue. Its reply waiter is already there
+            auto st = c1.get_stats();
+            BOOST_REQUIRE_EQUAL(st.pending, 1u);
+            BOOST_REQUIRE_EQUAL(st.wait_reply, 1u);
+        }
+        BOOST_REQUIRE_EQUAL(fut.get(), payload);
+
+        auto check = [&] (const rpc::stats& st) {
+            BOOST_REQUIRE_EQUAL(st.pending, 0u);
+            BOOST_REQUIRE_EQUAL(st.wait_reply, 0u);
+            BOOST_REQUIRE_EQUAL(st.exception_received, 0u);
+            BOOST_REQUIRE_EQUAL(st.timeout, 0u);
+            // The handler duration is negotiated by default
+            BOOST_REQUIRE_EQUAL(st.delay_samples, 1u);
+            BOOST_REQUIRE_EQUAL(st.connects, 1u);
+            BOOST_REQUIRE_EQUAL(st.connection_errors, 0u);
+            // Negotiation frame and the call itself
+            BOOST_REQUIRE_EQUAL(st.sent_messages, 2u);
+            BOOST_REQUIRE_EQUAL(st.received_messages, 2u);
+            BOOST_REQUIRE_EQUAL(st.replied, 1u);
+            BOOST_REQUIRE_GT(st.sent_bytes_uncompressed, payload.size());
+            BOOST_REQUIRE_GT(st.received_bytes_uncompressed, payload.size());
+            if (compress) {
+                BOOST_REQUIRE_LT(st.sent_bytes, payload.size());
+                BOOST_REQUIRE_LT(st.received_bytes, payload.size());
+            } else {
+                BOOST_REQUIRE_EQUAL(st.sent_bytes, st.sent_bytes_uncompressed);
+                BOOST_REQUIRE_EQUAL(st.received_bytes, st.received_bytes_uncompressed);
+            }
+        };
+
+        check(c1.get_stats());
+        // Stopping a client is not an error and adds nothing to the counters
+        stop.stop_now();
+        check(c1.get_stats());
+    }).finally([factory = std::move(factory)] {});
+}
+
+SEASTAR_TEST_CASE(test_rpc_client_stats_plain) {
+    return test_rpc_client_stats(false);
+}
+
+SEASTAR_TEST_CASE(test_rpc_client_stats_compressed) {
+    return test_rpc_client_stats(true);
+}
+
+SEASTAR_TEST_CASE(test_rpc_client_stats_failed_calls) {
+    using namespace std::chrono_literals;
+    return rpc_test_env<>::do_with_thread(rpc_test_config(), [] (rpc_test_env<>& env, test_rpc_proto::client& c1) {
+        env.register_handler(1, [] () {
+            return make_exception_future<>(std::runtime_error("expected"));
+        }).get();
+        env.register_handler(2, [] () {
+            return seastar::sleep(100ms);
+        }).get();
+        auto fail = env.proto().make_client<void ()>(1);
+        auto slow = env.proto().make_client<void ()>(2);
+
+        BOOST_REQUIRE_THROW(fail(c1).get(), rpc::remote_verb_error);
+        BOOST_REQUIRE_THROW(slow(c1, 10ms).get(), rpc::timeout_error);
+
+        auto st = c1.get_stats();
+        BOOST_REQUIRE_EQUAL(st.exception_received, 1u);
+        BOOST_REQUIRE_EQUAL(st.timeout, 1u);
+        BOOST_REQUIRE_EQUAL(st.replied, 0u);
+        BOOST_REQUIRE_EQUAL(st.wait_reply, 0u);
+        // Failed calls are not connection errors
+        BOOST_REQUIRE_EQUAL(st.connection_errors, 0u);
+    });
+}
+
+SEASTAR_TEST_CASE(test_rpc_client_stats_connect_error) {
+    rpc_test_config cfg;
+    rpc_loopback_error_injector::config ecfg;
+    // Fail the very first read, which is the one of the negotiation frame
+    ecfg.client_rcv.limit = 0;
+    ecfg.client_rcv.kind = loopback_error_injector::error::abort;
+    cfg.inject_error = ecfg;
+    return rpc_test_env<>::do_with_thread(cfg, [] (rpc_test_env<>& env) {
+        env.register_handler(1, [] () { return make_ready_future<>(); }).get();
+        auto f = env.proto().make_client<void ()>(1);
+        test_rpc_proto::client c1(env.proto(), {}, env.make_socket(), ipv4_addr());
+        auto stop = deferred_stop(c1);
+        BOOST_REQUIRE_THROW(f(c1).get(), std::exception);
+        stop.stop_now();
+        auto st = c1.get_stats();
+        BOOST_REQUIRE_EQUAL(st.connects, 0u);
+        BOOST_REQUIRE_EQUAL(st.connection_errors, 1u);
+        BOOST_REQUIRE_EQUAL(st.received_messages, 0u);
+    });
+}
+
+static future<> test_rpc_client_stats_send_error(size_t payload_size) {
+    rpc_test_config cfg;
+    rpc_loopback_error_injector::config ecfg;
+    // Let the negotiation frame through and start failing sends some time later
+    ecfg.client_snd.limit = 2;
+    ecfg.client_snd.kind = loopback_error_injector::error::one_shot;
+    cfg.inject_error = ecfg;
+    return rpc_test_env<>::do_with_thread(cfg, [payload_size] (rpc_test_env<>& env) {
+        env.register_handler(1, [] (sstring s) { return make_ready_future<size_t>(s.size()); }).get();
+        auto call = env.proto().make_client<size_t (sstring)>(1);
+        test_rpc_proto::client c1(env.proto(), {}, env.make_socket(), ipv4_addr());
+        auto stop = deferred_stop(c1);
+
+        sstring payload(payload_size, 'a');
+        int calls = 0;
+        while (true) {
+            BOOST_REQUIRE_LT(calls++, 10);
+            BOOST_REQUIRE_EQUAL(c1.get_stats().connection_errors, 0u);
+            try {
+                call(c1, payload).get();
+            } catch (...) {
+                break;
+            }
+        }
+
+        stop.stop_now();
+        auto st = c1.get_stats();
+        BOOST_REQUIRE_EQUAL(st.connects, 1u);
+        // The failed send is counted once, the consequent abort is not
+        BOOST_REQUIRE_EQUAL(st.connection_errors, 1u);
+    });
+}
+
+// A small frame stays in the output stream buffer and it's the flush that fails
+SEASTAR_TEST_CASE(test_rpc_client_stats_flush_error) {
+    return test_rpc_client_stats_send_error(16);
+}
+
+// A large frame doesn't fit the buffer and it's the write itself that fails
+SEASTAR_TEST_CASE(test_rpc_client_stats_write_error) {
+    return test_rpc_client_stats_send_error(1 << 20);
+}
+
 SEASTAR_TEST_CASE(test_rpc_cancel) {
     using namespace std::chrono_literals;
     return rpc_test_env<>::do_with_thread(rpc_test_config(), [] (rpc_test_env<>& env, test_rpc_proto::client& c1) {
