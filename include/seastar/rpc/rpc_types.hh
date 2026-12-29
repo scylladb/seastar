@@ -58,6 +58,8 @@ struct stats {
     counter_type timeout = 0;
     counter_type delay_samples = 0;
     std::chrono::duration<double> delay_total = std::chrono::duration<double>(0);
+    // Bytes written to the socket, i.e. after compression (if negotiated)
+    counter_type sent_bytes = 0;
 };
 
 class connection_id {

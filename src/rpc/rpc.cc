@@ -256,10 +256,12 @@ future<> connection::send_entry(outgoing_entry& d) noexcept {
             }
         }
         return compress(std::move(d.buf)).then([this] (snd_buf buf) {
-            return send_buffer(std::move(buf));
-        }).then([this] {
-            _stats.sent_messages++;
-            return _connected->write_buf.flush();
+            auto size = buf.size;
+            return send_buffer(std::move(buf)).then([this, size] {
+                _stats.sent_messages++;
+                _stats.sent_bytes += size;
+                return _connected->write_buf.flush();
+            });
         });
     });
 }
@@ -331,8 +333,10 @@ future<> connection::send_negotiation_frame(feature_map features) {
         p += 4;
         p = std::copy_n(e.second.begin(), e.second.size(), p);
     }
-    return _connected->write_buf.write(std::move(reply)).then([this] {
+    auto size = reply.size();
+    return _connected->write_buf.write(std::move(reply)).then([this, size] {
         _stats.sent_messages++;
+        _stats.sent_bytes += size;
         return _connected->write_buf.flush();
     });
 }
@@ -992,6 +996,8 @@ struct client::metrics::domain {
             sm::description("Total number of clients"), { domain_l }),
             sm::make_counter("sent_messages", std::bind(&domain::count_all, this, &stats::sent_messages),
             sm::description("Total number of messages sent"), { domain_l }),
+            sm::make_counter("sent_bytes", std::bind(&domain::count_all, this, &stats::sent_bytes),
+            sm::description("Total number of bytes sent (after compression, if any)"), { domain_l }),
             sm::make_counter("replied", std::bind(&domain::count_all, this, &stats::replied),
             sm::description("Total number of responses received"), { domain_l }),
             sm::make_counter("exception_received", std::bind(&domain::count_all, this, &stats::exception_received),
@@ -1033,6 +1039,7 @@ client::metrics::~metrics() {
     _domain.dead.replied += _c._stats.replied;
     _domain.dead.exception_received += _c._stats.exception_received;
     _domain.dead.sent_messages += _c._stats.sent_messages;
+    _domain.dead.sent_bytes += _c._stats.sent_bytes;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
