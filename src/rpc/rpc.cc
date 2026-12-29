@@ -534,27 +534,27 @@ read_rcv_buf(input_stream<char>& in, uint32_t size) {
 }
 
 template<typename FrameType>
-future<std::tuple<typename FrameType::return_type, size_t>>
+future<std::tuple<typename FrameType::return_type, size_t, size_t>>
 connection::read_frame(socket_address info, input_stream<char>& in, std::optional<size_t> wire_size) {
-    using ret_type = std::tuple<typename FrameType::return_type, size_t>;
+    using ret_type = std::tuple<typename FrameType::return_type, size_t, size_t>;
     auto header_size = FrameType::header_size();
     return in.read_exactly(header_size).then([this, header_size, info, &in, wire_size] (temporary_buffer<char> header) {
         if (header.size() != header_size) {
             if (header.size() != 0) {
                 _logger(info, format("unexpected eof on a {} while reading header: expected {:d} got {:d}", FrameType::role(), header_size, header.size()));
             }
-            return make_ready_future<ret_type>(FrameType::empty_value(), 0);
+            return make_ready_future<ret_type>(FrameType::empty_value(), 0, 0);
         }
         auto [size, h] = FrameType::decode_header(header.get());
         if (!size) {
-            return make_ready_future<ret_type>(FrameType::make_value(h, rcv_buf()), wire_size.value_or(header_size));
+            return make_ready_future<ret_type>(FrameType::make_value(h, rcv_buf()), wire_size.value_or(header_size), header_size);
         } else {
             return read_rcv_buf(in, size).then([this, info, h = std::move(h), size, header_size, wire_size] (rcv_buf rb) {
                 if (rb.size != size) {
                     _logger(info, format("unexpected eof on a {} while reading data: expected {:d} got {:d}", FrameType::role(), size, rb.size));
-                    return make_ready_future<ret_type>(FrameType::empty_value(), 0);
+                    return make_ready_future<ret_type>(FrameType::empty_value(), 0, 0);
                 } else {
-                    return make_ready_future<ret_type>(FrameType::make_value(h, std::move(rb)), wire_size.value_or(header_size + size));
+                    return make_ready_future<ret_type>(FrameType::make_value(h, std::move(rb)), wire_size.value_or(header_size + size), header_size + size);
                 }
             });
         }
@@ -562,23 +562,23 @@ connection::read_frame(socket_address info, input_stream<char>& in, std::optiona
 }
 
 template<typename FrameType>
-future<std::tuple<typename FrameType::return_type, size_t>>
+future<std::tuple<typename FrameType::return_type, size_t, size_t>>
 connection::read_frame_compressed(socket_address info, std::unique_ptr<compressor>& compressor, input_stream<char>& in) {
-    using ret_type = std::tuple<typename FrameType::return_type, size_t>;
+    using ret_type = std::tuple<typename FrameType::return_type, size_t, size_t>;
     if (compressor) {
         return in.read_exactly(4).then([this, info, &in, &compressor] (temporary_buffer<char> compress_header) {
             if (compress_header.size() != 4) {
                 if (compress_header.size() != 0) {
                     _logger(info, format("unexpected eof on a {} while reading compression header: expected 4 got {:d}", FrameType::role(), compress_header.size()));
                 }
-                return make_ready_future<ret_type>(FrameType::empty_value(), 0);
+                return make_ready_future<ret_type>(FrameType::empty_value(), 0, 0);
             }
             auto ptr = compress_header.get();
             auto size = read_le<uint32_t>(ptr);
             return read_rcv_buf(in, size).then([this, size, &compressor, info, &in] (rcv_buf compressed_data) {
                 if (compressed_data.size != size) {
                     _logger(info, format("unexpected eof on a {} while reading compressed data: expected {:d} got {:d}", FrameType::role(), size, compressed_data.size));
-                    return make_ready_future<ret_type>(FrameType::empty_value(), 0);
+                    return make_ready_future<ret_type>(FrameType::empty_value(), 0, 0);
                 }
               return compressor->decompress_async(std::move(compressed_data)).then([this, info, &in, &compressor, size] (rcv_buf eb) {
                 if (eb.size == 0) {
@@ -629,7 +629,7 @@ struct stream_frame {
     }
 };
 
-future<std::tuple<std::optional<rcv_buf>, size_t>>
+future<std::tuple<std::optional<rcv_buf>, size_t, size_t>>
 connection::read_stream_frame_compressed(input_stream<char>& in) {
     return read_frame_compressed<stream_frame>(peer_address(), _compressor, in);
 }
@@ -672,7 +672,7 @@ future<> connection::stream_process_incoming(rcv_buf&& buf) {
 }
 
 future<> connection::handle_stream_frame() {
-    return read_stream_frame_compressed(_connected->read_buf).then_unpack([this] (std::optional<rcv_buf> data, size_t size) {
+    return read_stream_frame_compressed(_connected->read_buf).then_unpack([this] (std::optional<rcv_buf> data, size_t size, size_t uncompressed_size) {
         if (!data) {
             _error = true;
             return make_ready_future<>();
@@ -887,7 +887,7 @@ struct response_frame_with_handler_time : public response_frame {
     }
 };
 
-future<std::tuple<response_frame::return_type, size_t>>
+future<std::tuple<response_frame::return_type, size_t, size_t>>
 client::read_response_frame_compressed(input_stream<char>& in) {
     if (_handler_duration_negotiated) {
         return read_frame_compressed<response_frame_with_handler_time>(_server_addr, _compressor, in);
@@ -1117,7 +1117,7 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
                 co_await handle_stream_frame();
                 continue;
             }
-            auto [frame, size] = co_await read_response_frame_compressed(_connected->read_buf);
+            auto [frame, size, uncompressed_size] = co_await read_response_frame_compressed(_connected->read_buf);
             auto& [msg_id, ht, data] = frame;
             auto it = _outstanding.find(std::abs(msg_id));
             if (!data) {
@@ -1301,7 +1301,7 @@ server::connection::negotiate_protocol() {
     });
 }
 
-future<std::tuple<request_frame::return_type, size_t>>
+future<std::tuple<request_frame::return_type, size_t, size_t>>
 server::connection::read_request_frame_compressed(input_stream<char>& in) {
     if (_timeout_negotiated) {
         return read_frame_compressed<request_frame_with_timeout>(_info.addr, _compressor, in);
@@ -1357,7 +1357,7 @@ future<> server::connection::process() {
                 co_await handle_stream_frame();
                 continue;
             }
-            auto [frame, size] = co_await read_request_frame_compressed(_connected->read_buf);
+            auto [frame, size, uncompressed_size] = co_await read_request_frame_compressed(_connected->read_buf);
             auto& [expire, type, msg_id, data] = frame;
             if (!data) {
                 _error = true;

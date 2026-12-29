@@ -322,7 +322,7 @@ protected:
     future<> send(snd_buf buf, std::optional<rpc_clock_type::time_point> timeout = {}, cancellable* cancel = nullptr);
     future<> send_entry(outgoing_entry& d) noexcept;
     future<> stop_send_loop(std::exception_ptr ex);
-    future<std::tuple<std::optional<rcv_buf>, size_t>> read_stream_frame_compressed(input_stream<char>& in);
+    future<std::tuple<std::optional<rcv_buf>, size_t, size_t>> read_stream_frame_compressed(input_stream<char>& in);
     bool stream_check_twoway_closed() const noexcept {
         return _sink_closed && _source_closed;
     }
@@ -386,15 +386,15 @@ public:
         return *static_cast<Serializer*>(_serializer);
     }
 
-    // Frame readers below return the frame and its on-wire size
+    // Frame readers below return the frame, its on-wire size and its uncompressed size
     //
     // The read_frame() can be called to read a frame out of a decompressed buffer,
     // in which case its on-wire size is known to the caller and is provided explicitly
     template <typename FrameType>
-    future<std::tuple<typename FrameType::return_type, size_t>> read_frame(socket_address info, input_stream<char>& in, std::optional<size_t> wire_size = {});
+    future<std::tuple<typename FrameType::return_type, size_t, size_t>> read_frame(socket_address info, input_stream<char>& in, std::optional<size_t> wire_size = {});
 
     template <typename FrameType>
-    future<std::tuple<typename FrameType::return_type, size_t>> read_frame_compressed(socket_address info, std::unique_ptr<compressor>& compressor, input_stream<char>& in);
+    future<std::tuple<typename FrameType::return_type, size_t, size_t>> read_frame_compressed(socket_address info, std::unique_ptr<compressor>& compressor, input_stream<char>& in);
     friend class client;
     template<typename Serializer, typename... Out>
     friend class internal::sink_impl;
@@ -578,8 +578,8 @@ private:
     // - message id
     // - optional server-side handler duration
     // - message payload
-    // and the on-wire size of the frame
-    future<std::tuple<std::tuple<int64_t, std::optional<uint32_t>, std::optional<rcv_buf>>, size_t>>
+    // and the on-wire and uncompressed sizes of the frame
+    future<std::tuple<std::tuple<int64_t, std::optional<uint32_t>, std::optional<rcv_buf>>, size_t, size_t>>
     read_response_frame_compressed(input_stream<char>& in);
 public:
     /**
@@ -677,7 +677,7 @@ public:
         std::optional<isolation_config> _isolation_config;
     private:
         future<> negotiate_protocol();
-        future<std::tuple<std::tuple<std::optional<uint64_t>, uint64_t, int64_t, std::optional<rcv_buf>>, size_t>>
+        future<std::tuple<std::tuple<std::optional<uint64_t>, uint64_t, int64_t, std::optional<rcv_buf>>, size_t, size_t>>
         read_request_frame_compressed(input_stream<char>& in);
         future<feature_map> negotiate(feature_map requested);
         future<> send_unknown_verb_reply(std::optional<rpc_clock_type::time_point> timeout, int64_t msg_id, uint64_t type);
