@@ -48,7 +48,7 @@
 #include <seastar/core/future.hh>
 
 
-#include "core/program_options.hh"
+#include <core/program_options.hh>
 
 using namespace std::chrono_literals;
 

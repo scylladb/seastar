@@ -24,7 +24,7 @@
 #include <seastar/net/ip.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/future.hh>
-#include "net/native-stack-impl.hh"
+#include <net/native-stack-impl.hh>
 #include <seastar/util/assert.hh>
 
 namespace seastar {

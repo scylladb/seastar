@@ -27,7 +27,7 @@
 #include <pthread.h>
 #include <signal.h>
 
-#include "core/thread_pool.hh"
+#include <core/thread_pool.hh>
 #include <seastar/util/assert.hh>
 
 namespace seastar {

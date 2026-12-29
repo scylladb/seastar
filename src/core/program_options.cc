@@ -21,7 +21,7 @@
 
 #include <boost/type.hpp>
 
-#include "core/program_options.hh"
+#include <core/program_options.hh>
 
 #include <seastar/util/log-cli.hh>
 #include <seastar/util/memory_diagnostics.hh>

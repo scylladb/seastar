@@ -68,9 +68,9 @@
 #include <seastar/core/queue.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
-#include "core/file-impl.hh"
-#include "core/syscall_result.hh"
-#include "core/thread_pool.hh"
+#include <core/file-impl.hh>
+#include <core/syscall_result.hh>
+#include <core/thread_pool.hh>
 
 namespace seastar {
 

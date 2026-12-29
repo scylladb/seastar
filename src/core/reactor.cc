@@ -162,10 +162,10 @@
 #include <seastar/util/internal/magic.hh>
 #include <seastar/util/internal/build_id.hh>
 #include <seastar/core/reactor_config.hh>
-#include "core/crypto.hh"
-#include "core/reactor_backend.hh"
-#include "core/syscall_result.hh"
-#include "core/thread_pool.hh"
+#include <core/crypto.hh>
+#include <core/reactor_backend.hh>
+#include <core/syscall_result.hh>
+#include <core/thread_pool.hh>
 #include "syscall_work_queue.hh"
 #include "cgroup.hh"
 #ifdef SEASTAR_HAVE_DPDK

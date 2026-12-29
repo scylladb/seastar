@@ -34,7 +34,7 @@
 #include <arpa/inet.h>
 
 #include <seastar/net/native-stack.hh>
-#include "net/native-stack-impl.hh"
+#include <net/native-stack-impl.hh>
 #include <seastar/net/net.hh>
 #include <seastar/net/ip.hh>
 #include <seastar/net/tcp-stack.hh>
