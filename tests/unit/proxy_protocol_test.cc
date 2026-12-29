@@ -25,6 +25,8 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/net/api.hh>
+#include <seastar/net/unix_address.hh>
+#include <seastar/util/tmp_file.hh>
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -626,4 +628,35 @@ SEASTAR_THREAD_TEST_CASE(proxy_protocol_v2_queued_moved_connection) {
     ss1.destroy().get();
 
     BOOST_REQUIRE_EQUAL(data, "data");
+}
+
+// Connects to listen_addr and sends a valid proxy-protocol header with the
+// given source address, and nothing after it.
+static void connect_and_send_header(socket_address listen_addr, socket_address src) {
+    auto header = make_proxy_v2_header(true, 0x21, 0x11, src);
+    auto s = connect(listen_addr).get();
+    auto out = s.output();
+    out.write(header.data(), header.size()).get();
+    out.close().get();
+}
+
+// Reproduces #3982: the family of the addresses in the header differs from the
+// one of the listening socket. The connection has to be handled as a
+// unix-domain one.
+SEASTAR_TEST_CASE(proxy_protocol_v2_unix_domain_listener) {
+    return tmp_dir::do_with_thread([] (tmp_dir& dir) {
+        listen_options lo;
+        lo.proxy_protocol = true;
+
+        auto listen_addr = socket_address(unix_domain_addr((dir.get_path() / "proxy.sock").native()));
+        server_socket ss = seastar::listen(listen_addr, lo);
+        auto expected_remote = ipv4_addr("192.168.1.100", 5000);
+        connect_and_send_header(listen_addr, expected_remote);
+
+        // Without the fix this aborts the process.
+        auto ar = ss.accept().get();
+        BOOST_REQUIRE_EQUAL(ar.remote_address, socket_address(expected_remote));
+        ar.connection.set_nodelay(true);
+        ss.abort_accept();
+    });
 }
