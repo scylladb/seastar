@@ -121,8 +121,7 @@ set (CMAKE_EXE_LINKER_FLAGS_DEV
   ""
   CACHE
   STRING
-  "Flags used for linking binaries during dev builds."
-  FORCE)
+  "Flags used for linking binaries during dev builds.")
 
 set (CMAKE_SHARED_LINKER_FLAGS_DEV
   ""
@@ -175,8 +174,7 @@ set (CMAKE_EXE_LINKER_FLAGS_SANITIZE
   ""
   CACHE
   STRING
-  "Flags used for linking binaries during sanitize builds."
-  FORCE)
+  "Flags used for linking binaries during sanitize builds.")
 
 set (CMAKE_SHARED_LINKER_FLAGS_SANITIZE
   ""
@@ -209,8 +207,7 @@ set (CMAKE_EXE_LINKER_FLAGS_FUZZ
   ""
   CACHE
   STRING
-  "Flags used for linking binaries during fuzz builds."
-  FORCE)
+  "Flags used for linking binaries during fuzz builds.")
 
 set (CMAKE_SHARED_LINKER_FLAGS_FUZZ
   ""
