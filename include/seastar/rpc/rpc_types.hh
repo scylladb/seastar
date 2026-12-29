@@ -61,6 +61,8 @@ struct stats {
     std::chrono::duration<double> delay_total = std::chrono::duration<double>(0);
     // Bytes written to the socket, i.e. after compression (if negotiated)
     counter_type sent_bytes = 0;
+    // Bytes read from the socket, i.e. before decompression (if negotiated)
+    counter_type received_bytes = 0;
 };
 
 class connection_id {

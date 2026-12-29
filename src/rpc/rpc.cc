@@ -471,6 +471,7 @@ receive_negotiation_frame(Connection& c, input_stream<char>& in) {
                 return make_exception_future<feature_map>(closed_error());
             }
             c.get_stats_internal().received_messages++;
+            c.get_stats_internal().received_bytes += sizeof(negotiation_frame) + len;
             feature_map map;
             auto p = extra.get();
             auto end = p + extra.size();
@@ -581,6 +582,9 @@ connection::read_frame_compressed(socket_address info, std::unique_ptr<compresso
                     // Empty frames might be sent as means of communication between the compressors, and should be skipped by the RPC layer.
                     // We skip the empty frame here. We recursively restart the function, as if the empty frame didn't happen.
                     // The yield() is here to limit the stack depth of the recursion to 1.
+                    //
+                    // The frame is not a message, so the caller will not see it, but its bytes were received.
+                    _stats.received_bytes += 4 + size_t(size);
                     return yield().then([this, info, &in, &compressor] { return read_frame_compressed<FrameType>(info, compressor, in); });
                 }
                 auto source = std::visit([] (auto&& b) { return util::as_input_stream(std::move(b)); }, eb.bufs);
@@ -671,6 +675,7 @@ future<> connection::handle_stream_frame() {
             return make_ready_future<>();
         }
         _stats.received_messages++;
+        _stats.received_bytes += size;
         return stream_process_incoming(std::move(*data));
     });
 }
@@ -1004,6 +1009,8 @@ struct client::metrics::domain {
             sm::description("Total number of bytes sent (after compression, if any)"), { domain_l }),
             sm::make_counter("received_messages", std::bind(&domain::count_all, this, &stats::received_messages),
             sm::description("Total number of messages received"), { domain_l }),
+            sm::make_counter("received_bytes", std::bind(&domain::count_all, this, &stats::received_bytes),
+            sm::description("Total number of bytes received (before decompression, if any)"), { domain_l }),
             sm::make_counter("replied", std::bind(&domain::count_all, this, &stats::replied),
             sm::description("Total number of responses received"), { domain_l }),
             sm::make_counter("exception_received", std::bind(&domain::count_all, this, &stats::exception_received),
@@ -1047,6 +1054,7 @@ client::metrics::~metrics() {
     _domain.dead.sent_messages += _c._stats.sent_messages;
     _domain.dead.sent_bytes += _c._stats.sent_bytes;
     _domain.dead.received_messages += _c._stats.received_messages;
+    _domain.dead.received_bytes += _c._stats.received_bytes;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
@@ -1111,6 +1119,7 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
                 continue;
             }
             _stats.received_messages++;
+            _stats.received_bytes += size;
             if (it != _outstanding.end()) {
                 auto handler = std::move(it->second);
                 _outstanding.erase(it);
@@ -1349,6 +1358,7 @@ future<> server::connection::process() {
                 continue;
             } else {
                 _stats.received_messages++;
+                _stats.received_bytes += size;
                 std::optional<rpc_clock_type::time_point> timeout;
                 if (expire && *expire) {
                     timeout = relative_timeout_to_absolute(std::chrono::milliseconds(*expire));
