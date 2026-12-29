@@ -70,6 +70,36 @@ do_curl() {
     curl --user "${GITHUB_LOGIN}:${GITHUB_TOKEN}" "$@"
 }
 
+# Prints the CI status of the given commit, which is one of
+#   PASS    - all the checks completed and none of them failed
+#   FAIL    - at least one check failed
+#   UNKNOWN - some checks are still running, there are no checks at all
+#             or the status could not be obtained
+print_ci_status() {
+    local sha="$1"
+    local status color
+    status="$(do_curl -s "https://api.github.com/repos/$PROJECT/commits/$sha/check-runs?per_page=100" | jq -r '
+        if (.check_runs | type) != "array" or (.check_runs | length) == 0 then
+            "UNKNOWN"
+        elif any(.check_runs[]; .status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not)) then
+            "FAIL"
+        elif any(.check_runs[]; .status != "completed") or .total_count > (.check_runs | length) then
+            "UNKNOWN"
+        else
+            "PASS"
+        end' 2> /dev/null)" || status=UNKNOWN
+    case "$status" in
+        PASS) color=$'\e[32m' ;;
+        FAIL) color=$'\e[31m' ;;
+        *) status=UNKNOWN; color=$'\e[33m' ;;
+    esac
+    if [[ -t 1 ]]; then
+        echo "CI status: ${color}${status}"$'\e[0m'
+    else
+        echo "CI status: ${status}"
+    fi
+}
+
 
 NL=$'\n'
 
@@ -98,6 +128,7 @@ PR_LOGIN="$(jq -r .head.user.login <<< "$PR_DATA")"
 echo -n "Fetching full name of author $PR_LOGIN... "
 USER_NAME="$(do_curl -s "https://api.github.com/users/$PR_LOGIN" | jq -r .name)"
 echo "$USER_NAME"
+print_ci_status "$(jq -r .head.sha <<< "$PR_DATA")"
 
 git fetch "$REMOTE" "pull/$PR_NUM/head"
 
