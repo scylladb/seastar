@@ -445,6 +445,9 @@ struct listen_options {
     //
     // Currently only proxy protocol v2 binary format is supported.
     //
+    // A connection that does not send its whole header at once, as the protocol
+    // requires, or does not send it within a few seconds, is dropped.
+    //
     // The proxy protocol is defined in https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt
     bool proxy_protocol = false;
 };
