@@ -103,6 +103,9 @@ struct linux_dirent64 {
 } // internal::linux_abi namespace
 
 /// Enumeration describing the type of a particular filesystem
+///
+/// \deprecated Only returned by the deprecated \ref file_system_at() and
+/// will be removed together with it.
 enum class fs_type {
     other,
     xfs,

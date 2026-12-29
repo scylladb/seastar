@@ -425,6 +425,9 @@ future<> chmod(std::string_view name, file_permissions permissions) noexcept;
 /// Return information about the filesystem where a file is located.
 ///
 /// \param name name of the file to inspect
+///
+/// \deprecated Seastar does not detect filesystem types for applications.
+[[deprecated("Seastar does not detect filesystem types for applications")]]
 future<fs_type> file_system_at(std::string_view name) noexcept;
 
 /// Return space available to unprivileged users in filesystem where a file is located, in bytes.
