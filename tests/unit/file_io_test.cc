@@ -1131,8 +1131,6 @@ SEASTAR_TEST_CASE(test_file_system_space_missing_path) {
     });
 }
 
-#include "../src/core/file-impl.hh"
-
 namespace seastar::testing {
 class append_challenged_posix_file_test {
     const unsigned _max_appends;
