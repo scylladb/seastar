@@ -1008,6 +1008,8 @@ struct client::metrics::domain {
         metric_groups.add_group("rpc_client", {
             sm::make_gauge("count", [this] { return list.size(); },
             sm::description("Total number of clients"), { domain_l }),
+            sm::make_counter("connects", std::bind(&domain::count_all, this, &stats::connects),
+            sm::description("Total number of established connections"), { domain_l }),
             sm::make_counter("sent_messages", std::bind(&domain::count_all, this, &stats::sent_messages),
             sm::description("Total number of messages sent"), { domain_l }),
             sm::make_counter("sent_bytes", std::bind(&domain::count_all, this, &stats::sent_bytes),
@@ -1066,6 +1068,7 @@ client::metrics::~metrics() {
     _domain.dead.received_messages += _c._stats.received_messages;
     _domain.dead.received_bytes += _c._stats.received_bytes;
     _domain.dead.received_bytes_uncompressed += _c._stats.received_bytes_uncompressed;
+    _domain.dead.connects += _c._stats.connects;
     _domain.dead.timeout += _c._stats.timeout;
     _domain.dead.delay_samples += _c._stats.delay_samples;
     _domain.dead.delay_total += _c._stats.delay_total;
@@ -1117,6 +1120,7 @@ future<> client::loop(client_options ops, const socket_address& addr, const sock
 
         _propagate_timeout = !is_stream();
         set_negotiated();
+        _stats.connects++;
         while (!_connected->read_buf.eof() && !_error) {
             if (is_stream()) {
                 co_await handle_stream_frame();

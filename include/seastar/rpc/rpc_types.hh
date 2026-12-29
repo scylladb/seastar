@@ -67,6 +67,8 @@ struct stats {
     counter_type received_bytes = 0;
     // Same as above, but after decompression. Equals received_bytes if there's none
     counter_type received_bytes_uncompressed = 0;
+    // Client only. Connection is established when the negotiation completes
+    counter_type connects = 0;
 };
 
 class connection_id {
