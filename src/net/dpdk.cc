@@ -27,6 +27,7 @@
 #include <malloc.h>
 
 #include <cinttypes>
+#include <mutex>
 #include <rte_config.h>
 #include <rte_common.h>
 #include <rte_eal.h>
@@ -34,7 +35,10 @@
 #include <rte_ethdev.h>
 #include <rte_cycles.h>
 #include <rte_memzone.h>
+#include <rte_version.h>
+#if RTE_VERSION < RTE_VERSION_NUM(26,11,0,0)
 #include <rte_vfio.h>
+#endif
 
 #include <boost/preprocessor.hpp>
 
@@ -1858,9 +1862,29 @@ bool dpdk_qp<HugetlbfsMemBackend>::map_dma()
 {
     auto m = memory::get_memory_layout();
     rte_iova_t iova = rte_mem_virt2iova((const void*)m.start);
+    size_t len = m.end - m.start;
 
+#if RTE_VERSION >= RTE_VERSION_NUM(26,11,0,0)
+    // rte_dev_dma_map() requires extmem registration; drop it right after to
+    // keep the memseg list usage independent of the shard count. Serialize
+    // so concurrent shards don't stack registrations either.
+    struct rte_eth_dev_info dev_info;
+    if (rte_eth_dev_info_get(_dev->port_idx(), &dev_info) < 0) {
+        return false;
+    }
+    static std::mutex map_mutex;
+    std::lock_guard<std::mutex> lock(map_mutex);
+    if (rte_extmem_register((void*)m.start, len, nullptr, 0,
+                            memory::huge_page_size) < 0) {
+        return false;
+    }
+    bool mapped = rte_dev_dma_map(dev_info.device, (void*)m.start, iova, len) == 0;
+    rte_extmem_unregister((void*)m.start, len);
+    return mapped;
+#else
     return rte_vfio_container_dma_map(RTE_VFIO_DEFAULT_CONTAINER_FD,
-                                      m.start, iova, m.end - m.start) == 0;
+                                      m.start, iova, len) == 0;
+#endif
 }
 
 void dpdk_device::check_port_link_status()
