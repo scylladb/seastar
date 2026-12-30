@@ -27,6 +27,7 @@
 #include <ranges>
 #include <type_traits>
 #include <utility>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/future.hh>
 #include <seastar/util/assert.hh>
 
@@ -103,7 +104,7 @@ inline std::coroutine_handle<> schedule_or_resume(std::coroutine_handle<> target
 namespace unbuffered {
 
 template <typename Yielded>
-class generator_promise_base : public seastar::task {
+class generator_promise_base : public seastar::task, public seastar::internal::coroutine_allocators {
     using yielded_deref_type = std::remove_reference_t<Yielded>;
     using yielded_decvref_type = std::remove_cvref_t<Yielded>;
     using value_ptr_type = std::add_pointer_t<Yielded>;
@@ -526,7 +527,7 @@ concept bounded_container = requires(T container, typename T::value_type element
 };
 
 template <bounded_container Container>
-class generator_promise_base : public seastar::task {
+class generator_promise_base : public seastar::task, public seastar::internal::coroutine_allocators {
     using element_type = typename Container::value_type;
 
 protected:

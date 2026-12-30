@@ -1078,3 +1078,70 @@ SEASTAR_TEST_CASE(test_co_return_move_counter) {
         }
     }
 }
+
+#ifdef __clang__
+
+namespace {
+
+template <size_t Align>
+struct alignas(Align) over_aligned {
+    char bytes[Align];
+};
+
+// Hides a pointer's provenance, so the compiler cannot fold its alignment from
+// the type of the object it points to.
+uintptr_t opaque_address(const void* p) {
+    asm volatile("" : "+r"(p));
+    return reinterpret_cast<uintptr_t>(p);
+}
+
+template <size_t Align, size_t Padding>
+future<> count_if_misaligned(size_t& misaligned) {
+    over_aligned<Align> local{};
+    std::array<char, Padding> padding{};
+    // Used on both sides of the suspension, so both live in the frame.
+    asm volatile("" : : "r"(&local), "r"(padding.data()) : "memory");
+    co_await seastar::yield();
+    asm volatile("" : : "r"(&local), "r"(padding.data()) : "memory");
+    misaligned += opaque_address(&local) % Align != 0;
+}
+
+template <size_t Align, size_t Padding>
+future<size_t> misaligned_frames() {
+    // Frames that are alive together take distinct allocator slots.
+    size_t misaligned = 0;
+    std::vector<future<>> frames;
+    for (int i = 0; i < 64; ++i) {
+        frames.push_back(count_if_misaligned<Align, Padding>(misaligned));
+    }
+    co_await seastar::when_all_succeed(frames.begin(), frames.end());
+    co_return misaligned;
+}
+
+template <size_t Align>
+future<size_t> misaligned_frames_of_any_size() {
+    co_return co_await misaligned_frames<Align, 8>()
+            + co_await misaligned_frames<Align, 72>()
+            + co_await misaligned_frames<Align, 136>()
+            + co_await misaligned_frames<Align, 264>();
+}
+
+} // anonymous namespace
+
+// Checks that a coroutine frame holding an over-aligned local is allocated
+// at the frame's alignment, which takes the aligned operator new in
+// coroutine_allocators together with -fcoro-aligned-allocation. Without
+// them, the default allocator (debug mode) misaligns such a frame outright.
+// The seastar allocator usually aligns it by luck of its size classes, but
+// not when the heap profiler samples the allocation: a sampled block carries
+// a trailing allocation-site pointer, which moves it into a size class whose
+// slots are not all aligned, so the test samples every allocation.
+SEASTAR_TEST_CASE(test_over_aligned_coroutine_frame) {
+    seastar::memory::scoped_heap_profiling profiling(1);
+    BOOST_CHECK_EQUAL(co_await misaligned_frames_of_any_size<32>(), 0);
+    BOOST_CHECK_EQUAL(co_await misaligned_frames_of_any_size<64>(), 0);
+    BOOST_CHECK_EQUAL(co_await misaligned_frames_of_any_size<128>(), 0);
+    BOOST_CHECK_EQUAL(co_await misaligned_frames_of_any_size<256>(), 0);
+}
+
+#endif
