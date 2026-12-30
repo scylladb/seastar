@@ -46,7 +46,7 @@
 #include <seastar/util/assert.hh>
 #include <seastar/util/std-compat.hh>
 #include <seastar/util/log.hh>
-#include "ascii.hh"
+#include <ascii.hh>
 #include "memcached.hh"
 #include <unistd.h>
 

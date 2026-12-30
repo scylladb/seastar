@@ -59,7 +59,7 @@
 #include <seastar/net/dpdk.hh>
 #include <seastar/net/toeplitz.hh>
 #include <seastar/net/native-stack.hh>
-#include "core/vla.hh"
+#include <core/vla.hh>
 
 #if RTE_VERSION <= RTE_VERSION_NUM(2,0,0,16)
 

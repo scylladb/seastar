@@ -22,7 +22,7 @@
 #include <seastar/core/internal/fmt.hh>
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
-#include "proto/metrics2.pb.h"
+#include <proto/metrics2.pb.h>
 
 #include <seastar/core/future.hh>
 #include <seastar/core/iostream.hh>

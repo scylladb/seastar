@@ -24,7 +24,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/util/memory-data-source.hh>
-#include "ascii.hh"
+#include <ascii.hh>
 #include <seastar/core/loop.hh>
 
 BOOST_TEST_DONT_PRINT_LOG_VALUE(std::vector<seastar::sstring>)

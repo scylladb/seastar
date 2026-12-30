@@ -49,10 +49,10 @@
 #include <hwloc.h>
 #endif
 
-#include "core/reactor_backend.hh"
-#include "core/thread_pool.hh"
+#include <core/reactor_backend.hh>
+#include <core/thread_pool.hh>
 #include <seastar/core/format.hh>
-#include "core/syscall_result.hh"
+#include <core/syscall_result.hh>
 #include <seastar/core/internal/buffer_allocator.hh>
 #include <seastar/util/internal/iovec_utils.hh>
 #include <seastar/core/internal/uname.hh>

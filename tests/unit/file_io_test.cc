@@ -54,7 +54,7 @@
 #include <sys/statfs.h>
 #include <fcntl.h>
 
-#include "core/file-impl.hh"
+#include <core/file-impl.hh>
 
 using namespace seastar;
 namespace fs = std::filesystem;
@@ -1130,8 +1130,6 @@ SEASTAR_TEST_CASE(test_file_system_space_missing_path) {
         });
     });
 }
-
-#include "../src/core/file-impl.hh"
 
 namespace seastar::testing {
 class append_challenged_posix_file_test {

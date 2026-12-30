@@ -42,8 +42,8 @@
 #include <seastar/core/do_with.hh>
 #include <seastar/net/packet.hh>
 #include <seastar/coroutine/exception.hh>
-#include "core/syscall_result.hh"
-#include "core/thread_pool.hh"
+#include <core/syscall_result.hh>
+#include <core/thread_pool.hh>
 #include <seastar/util/internal/iovec_utils.hh>
 
 namespace seastar {

@@ -27,7 +27,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/util/closeable.hh>
 
-#include "core/prometheus-impl.hh"
+#include <core/prometheus-impl.hh>
 #include "memory-data-sink.hh"
 
 #include <sstream>
