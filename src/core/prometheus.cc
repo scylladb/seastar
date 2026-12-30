@@ -266,14 +266,26 @@ static pm::Metric* add_label(pm::Metric* mt, const metrics::impl::labels_type & 
     return mt;
 }
 
+// Consecutive buckets of a histogram may share an upper bound. The counts are
+// cumulative, so only the last of them is reported.
+template<typename Func>
+static void for_each_distinct_bucket(const metrics::histogram& h, Func&& f) {
+    for (size_t i = 0; i < h.buckets.size(); i++) {
+        if (i + 1 < h.buckets.size() && h.buckets[i].upper_bound == h.buckets[i + 1].upper_bound) {
+            continue;
+        }
+        f(h.buckets[i]);
+    }
+}
+
 static void fill_old_type_histogram(const metrics::histogram& h, ::io::prometheus::client::Histogram* mh) {
     mh->set_sample_count(h.sample_count);
     mh->set_sample_sum(h.sample_sum);
-    for (auto b : h.buckets) {
+    for_each_distinct_bucket(h, [&] (const metrics::histogram_bucket& b) {
         auto bc = mh->add_bucket();
         bc->set_cumulative_count(b.count);
         bc->set_upper_bound(b.upper_bound);
-    }
+    });
 }
 /*!
  * Fill a histogram using the Prometheus native histogram representation.
@@ -299,10 +311,15 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
     size_t length = 0;
     size_t last_bucket_id = 0;
     ::io::prometheus::client::BucketSpan* bucket_span = nullptr;
-    for (auto b : h.buckets) {
+    // The values above the limit of the last bucket are in no bucket, only in
+    // the sample count. Prometheus takes a count that is higher than the total
+    // of the buckets for observations of NaN, so these values are reported in
+    // one more bucket, the one that follows the last.
+    for (size_t i = 0; i <= h.buckets.size(); i++) {
+        double bucket_count = i < h.buckets.size() ? h.buckets[i].count : h.sample_count;
         // Metrics histograms are aggregated histograms
         // A non empty bucket is bigger than the previous one
-        if (count < b.count) {
+        if (count < bucket_count) {
             // If we are not part of an existing bucket-span, create one
             if (!bucket_span) {
                 bucket_span = mh->add_positive_span();
@@ -310,8 +327,8 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
                 length = 0;
             }
             length++;
-            mh->add_positive_delta(b.count - count - last_bucket);
-            last_bucket = b.count - count;
+            mh->add_positive_delta(bucket_count - count - last_bucket);
+            last_bucket = bucket_count - count;
         } else {
             // The current bucket is empty, if there is an existing bucket-span
             // set its length
@@ -321,7 +338,7 @@ static void fill_native_type_histogram(const metrics::histogram& h, ::io::promet
                 last_bucket_id = id;
             }
         }
-        count = b.count;
+        count = bucket_count;
         id++;
     }
     // maybe there is an open bucket span (the last bucket was part of a bucket-span)
@@ -841,10 +858,10 @@ void write_histogram(buf_t& buf, const config& ctx, std::string_view name, const
     write_one(h.sample_sum, "_sum");
     write_one(h.sample_count, "_count");
 
-    for (auto  i : h.buckets) {
+    for_each_distinct_bucket(h, [&] (const seastar::metrics::histogram_bucket& i) {
         write_series(buf, name, labels, ctx, i.count, "_bucket",
             extra_label{"le", fmt::format(FMT_COMPILE("{:f}"), i.upper_bound)} );
-    }
+    });
     write_series(buf, name, labels, ctx, h.sample_count, "_bucket", extra_label{"le", "+Inf"} );
 }
 

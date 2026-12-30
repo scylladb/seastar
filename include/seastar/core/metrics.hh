@@ -28,6 +28,7 @@
 #include <map>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/core/shared_ptr.hh>
@@ -475,6 +476,23 @@ metric_function make_function(T& val, data_type dt) {
         return metric_value(val, dt);
     };
 }
+
+// Makes the function of a histogram metric. Besides what make_function()
+// accepts, val can be an object that records events, like
+// approximate_exponential_histogram. It is held by reference and converted
+// on each read. Only histogram metrics take such an object: as a gauge or a
+// counter it would have no value to report.
+template<typename T>
+metric_function make_histogram_function(T&& val) {
+    if constexpr (std::is_lvalue_reference_v<T>
+            && requires (const std::remove_reference_t<T>& h) { { h.to_metrics_histogram() } -> std::same_as<histogram>; }) {
+        return [&val] {
+            return metric_value(std::as_const(val).to_metrics_histogram(), data_type::HISTOGRAM);
+        };
+    } else {
+        return make_function(std::forward<T>(val), data_type::HISTOGRAM);
+    }
+}
 }
 
 template <typename T>
@@ -726,11 +744,25 @@ impl::metric_definition_impl make_counter(metric_name_type name,
  *
  * Histograms are a list o buckets with upper values and counter for the number
  * of entries in each bucket.
+ *
+ * \p val is either a function that returns a \ref histogram, or a reference
+ * to an object that records events, such as
+ * \ref approximate_exponential_histogram. Such an object has a
+ * to_metrics_histogram() method that can be called on a const object and
+ * returns a \ref histogram by value. This applies to the other
+ * make_histogram() overloads as well. For example:
+ * \code
+ *  time_estimated_histogram _latency; // _latency.add(duration) on each event
+ *  _metrics.add_group("my_group", {
+ *      make_histogram("latency", _latency, description("request latency")),
+ *  });
+ * \endcode
+ * The object is captured by reference, so it must outlive the metric.
  */
 template<typename T>
 impl::metric_definition_impl make_histogram(metric_name_type name,
         T&& val, description d = description(), std::vector<label_instance> labels = {}) {
-    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, make_function(std::forward<T>(val), impl::data_type::HISTOGRAM), d, labels};
+    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, impl::make_histogram_function(std::forward<T>(val)), d, labels};
 }
 
 /*!
@@ -742,7 +774,7 @@ impl::metric_definition_impl make_histogram(metric_name_type name,
 template<typename T>
 impl::metric_definition_impl make_histogram(metric_name_type name,
         description d, std::vector<label_instance> labels, T&& val) {
-    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, make_function(std::forward<T>(val), impl::data_type::HISTOGRAM), d, labels};
+    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, impl::make_histogram_function(std::forward<T>(val)), d, labels};
 }
 
 
@@ -755,7 +787,7 @@ impl::metric_definition_impl make_histogram(metric_name_type name,
 template<typename T>
 impl::metric_definition_impl make_histogram(metric_name_type name,
         description d, T&& val) {
-    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, make_function(std::forward<T>(val), impl::data_type::HISTOGRAM), d, {}};
+    return  {name, {impl::data_type::HISTOGRAM, "histogram"}, impl::make_histogram_function(std::forward<T>(val)), d, {}};
 }
 
 /*!
