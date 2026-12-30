@@ -101,7 +101,9 @@ public:
     }
 
     virtual future<> send(const socket_address& dst, const char* msg) override {
-        temporary_buffer<char> buf(const_cast<char *>(msg), strlen(msg), deleter());
+        // The caller owns msg, while the packet may remain queued while ARP
+        // resolution is pending, so take an owned copy before sending.
+        temporary_buffer<char> buf(msg, strlen(msg));
         return send(dst, std::span(&buf, 1));
     }
 
