@@ -10,6 +10,20 @@ Link compatibility is not maintained - you cannot link an
 application built with one version of Seastar with another
 version of Seastar.
 
+Transitive includes
+===================
+
+Source compatibility does not extend to transitive includes. A Seastar
+header includes other headers (from Seastar, the standard library, Boost,
+or elsewhere) because it needs them itself, and may stop including them at
+any time and without notice. Applications must include what they use: if
+a source file uses a name, it should directly include the header that
+provides it, even if it currently compiles without doing so.
+
+When Seastar moves a public name to a different header, for example by
+splitting a header, the original header will include the new one, so
+applications that include the original header continue to build.
+
 Language standards
 ==================
 
