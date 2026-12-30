@@ -954,6 +954,44 @@ SEASTAR_TEST_CASE(test_try_future) {
     co_await run_try_future_test<false>(return_ex_int, std::nullopt);
 }
 
+SEASTAR_TEST_CASE(test_try_future_preemption) {
+    auto check = []<typename T> (future<T> input, scheduling_group sg) -> future<> {
+        auto awaiter = coroutine::try_future(std::move(input));
+        auto await_input = [&awaiter] () -> future<scheduling_group> {
+            co_await awaiter;
+            co_return current_scheduling_group();
+        };
+        co_await coroutine::switch_to(sg);
+        auto f = [&] {
+            seastar::internal::preemption_monitor monitor{1, 0};
+            auto* previous = seastar::internal::get_need_preempt_var();
+            auto restore = seastar::defer([previous] () noexcept {
+                seastar::internal::set_need_preempt_var(previous);
+            });
+            seastar::internal::set_need_preempt_var(&monitor);
+            return await_input();
+        }();
+        auto completed_inline = f.available();
+        auto resumed_sg = co_await std::move(f);
+        BOOST_REQUIRE(!completed_inline);
+        BOOST_REQUIRE(resumed_sg == sg);
+    };
+    co_await check(make_ready_future<>(), current_scheduling_group());
+    co_await check(make_ready_future<int>(42), current_scheduling_group());
+    auto other_sg = co_await create_scheduling_group("try_future preemption", 10.f);
+    std::exception_ptr ex;
+    try {
+        co_await check(make_ready_future<>(), other_sg);
+        co_await check(make_ready_future<int>(42), other_sg);
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await destroy_scheduling_group(other_sg);
+    if (ex) {
+        std::rethrow_exception(std::move(ex));
+    }
+}
+
 #if SEASTAR_API_LEVEL < 10
 future<int> co_return_tup_int_rv() {
     co_return std::tuple(42);
