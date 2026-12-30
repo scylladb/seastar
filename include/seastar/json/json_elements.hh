@@ -29,6 +29,7 @@
 #include <seastar/core/iostream.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/temporary_buffer.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/http/types.hh>
 
@@ -215,6 +216,82 @@ using json_list = json_list_template<T, std::vector<T>>;
 
 template <typename T>
 using json_chunked_list = json_list_template<T, seastar::chunked_fifo<T>>;
+
+/**
+ * A json string that is held as a list of chunks.
+ *
+ * Use it for a string that is too large to hold in one contiguous
+ * buffer. It is formatted as one ordinary json string, and when it is
+ * written to an output stream it is escaped and written piece by piece.
+ *
+ * The chunks are kept as they are given: the size of each chunk is up
+ * to the caller. A chunked_string owns its chunks, and a copy of it
+ * copies them.
+ *
+ * In json2code, the type "chunked_string" maps to this type.
+ */
+class chunked_string {
+public:
+    using chunk_type = temporary_buffer<char>;
+    using chunks_type = chunked_fifo<chunk_type>;
+
+    /**
+     * Create an empty string.
+     */
+    chunked_string() = default;
+
+    /**
+     * Create a string from all its chunks.
+     * @param chunks the chunks of the string, in order
+     */
+    explicit chunked_string(std::vector<chunk_type> chunks);
+
+    /**
+     * Copy a string. The copy gets its own copy of every chunk,
+     * it does not share them with the original.
+     * @param o the string to copy
+     */
+    chunked_string(const chunked_string& o);
+
+    /**
+     * Move a string. The chunks move, they are not copied.
+     */
+    chunked_string(chunked_string&&) noexcept = default;
+
+    /**
+     * Replace the string with a copy of another one. The copy gets
+     * its own copy of every chunk.
+     * @param o the string to copy
+     * @return the string itself
+     */
+    chunked_string& operator=(const chunked_string& o);
+
+    /**
+     * Replace the string with another one. The chunks move, they are
+     * not copied.
+     * @return the string itself
+     */
+    chunked_string& operator=(chunked_string&&) noexcept = default;
+
+    /**
+     * Add a chunk to the end of the string.
+     * @param chunk the next part of the string
+     */
+    void append(chunk_type chunk) {
+        _chunks.push_back(std::move(chunk));
+    }
+
+    /**
+     * The chunks of the string, in order. A chunk can be empty.
+     * @return the chunks, as they were given
+     */
+    const chunks_type& chunks() const noexcept {
+        return _chunks;
+    }
+
+private:
+    chunks_type _chunks;
+};
 
 class jsonable {
 public:

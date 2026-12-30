@@ -61,6 +61,7 @@ concept is_string_like =
 namespace json {
 
 class jsonable;
+class chunked_string;
 
 typedef struct tm date_time;
 
@@ -277,6 +278,15 @@ public:
     static sstring to_json(const jsonable& obj);
 
     /**
+     * return a json formatted chunked string
+     * The result is one contiguous string, so its allocation grows
+     * with the size of the string. Use write() to avoid that.
+     * @param str the chunked string to format
+     * @return the given chunked string as one json string
+     */
+    static sstring to_json(const chunked_string& str);
+
+    /**
      * return a json formatted unsigned long
      * @param l unsigned long to format
      * @return the given unsigned long in a json format
@@ -397,6 +407,19 @@ public:
             return obj.write(s);
         });
     }
+
+    /**
+     * write a chunked string as one json string
+     * The string is escaped and written in pieces of a bounded size,
+     * so escaping needs no allocation that grows with the size of the
+     * string or of a chunk.
+     * Like the range and jsonable overloads, it holds its own copy of
+     * the string until it is written. The copy has a buffer for each
+     * chunk, of the size of that chunk.
+     * @param s the output stream to write to
+     * @param str the chunked string to write
+     */
+    static future<> write(output_stream<char>& s, chunked_string str);
 
     /**
      * return a json formatted unsigned long

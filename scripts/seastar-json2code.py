@@ -58,7 +58,7 @@ if config.module:
 
 valid_vars = {'string': 'sstring', 'int': 'int', 'integer': 'int', 'double': 'double',
              'float': 'float', 'long': 'long', 'boolean': 'bool', 'char': 'char',
-             'datetime': 'json::date_time'}
+             'datetime': 'json::date_time', 'chunked_string': 'json::chunked_string'}
 
 current_file = ''
 

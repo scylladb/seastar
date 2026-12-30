@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string_view>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/json/formatter.hh>
 #include <seastar/json/json_elements.hh>
 
@@ -62,14 +63,11 @@ static bool needs_escaping(const string_view& str) {
     });
 }
 
-static sstring string_view_to_json(const string_view& str) {
-    if (!needs_escaping(str)) {
-        return seastar::format("\"{}\"", str);
-    }
-
-    ostringstream oss;
+// Writes the string with json escapes, without the surrounding quotes.
+static void write_escaped(ostream& oss, string_view str) {
+    // Without this, a stream that fails to allocate drops the rest of the string.
+    oss.exceptions(std::ios_base::badbit);
     oss << std::hex << std::uppercase << std::setfill('0');
-    oss.put('"');
     for (char c : str) {
         switch (c) {
         case '"':
@@ -102,6 +100,16 @@ static sstring string_view_to_json(const string_view& str) {
             break;
         }
     }
+}
+
+static sstring string_view_to_json(const string_view& str) {
+    if (!needs_escaping(str)) {
+        return seastar::format("\"{}\"", str);
+    }
+
+    ostringstream oss;
+    oss.put('"');
+    write_escaped(oss, str);
     oss.put('"');
     return oss.str();
 }
@@ -168,6 +176,40 @@ sstring formatter::to_json(const date_time& d) {
 
 sstring formatter::to_json(const jsonable& obj) {
     return obj.to_json();
+}
+
+sstring formatter::to_json(const chunked_string& str) {
+    ostringstream oss;
+    oss.put('"');
+    for (const auto& chunk : str.chunks()) {
+        write_escaped(oss, string_view(chunk.get(), chunk.size()));
+    }
+    oss.put('"');
+    return oss.str();
+}
+
+future<> formatter::write(output_stream<char>& s, chunked_string str) {
+    // Escaping can make a piece 6 times larger (the \u00XX form), and the
+    // caller chooses the size of a chunk, so limit how much is escaped and
+    // written at once.
+    static constexpr size_t max_piece_size = 8192;
+
+    co_await s.write("\"");
+    for (const auto& chunk : str.chunks()) {
+        string_view rest(chunk.get(), chunk.size());
+        while (!rest.empty()) {
+            auto piece = rest.substr(0, max_piece_size);
+            rest.remove_prefix(piece.size());
+            if (!needs_escaping(piece)) {
+                co_await s.write(piece.data(), piece.size());
+            } else {
+                ostringstream oss;
+                write_escaped(oss, piece);
+                co_await s.write(oss.str());
+            }
+        }
+    }
+    co_await s.write("\"");
 }
 
 sstring formatter::to_json(unsigned long l) {
