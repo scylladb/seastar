@@ -75,3 +75,33 @@ set_tests_properties (Seastar.app.memcached.ascii
   PROPERTIES
     TIMEOUT ${Seastar_TEST_TIMEOUT}
     ENVIRONMENT "${Seastar_TEST_ENVIRONMENT}")
+
+add_executable (app_memcached_test_reference_capacity
+  test_reference_capacity.cc)
+
+target_include_directories (app_memcached_test_reference_capacity
+  PRIVATE
+    ${Seastar_APP_MEMCACHED_BINARY_DIR}
+    ${Seastar_APP_MEMCACHED_SOURCE_DIR})
+
+target_compile_definitions (app_memcached_test_reference_capacity
+  PRIVATE SEASTAR_TESTING_MAIN)
+
+target_link_libraries (app_memcached_test_reference_capacity
+  PRIVATE seastar_private seastar_testing)
+
+add_dependencies (app_memcached_test_reference_capacity app_memcached_ascii)
+
+add_custom_target (app_memcached_test_reference_capacity_run
+  DEPENDS app_memcached_test_reference_capacity
+  COMMAND app_memcached_test_reference_capacity -- -c 2
+  USES_TERMINAL)
+
+add_test (
+  NAME Seastar.app.memcached.reference_capacity
+  COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_memcached_test_reference_capacity_run)
+
+set_tests_properties (Seastar.app.memcached.reference_capacity
+  PROPERTIES
+    TIMEOUT ${Seastar_TEST_TIMEOUT}
+    ENVIRONMENT "${Seastar_TEST_ENVIRONMENT}")
