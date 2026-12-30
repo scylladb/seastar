@@ -375,6 +375,11 @@ set (Seastar_TEST_TIMEOUT
 option (BUILD_SHARED_LIBS
   "Build seastar library as shared libraries instead of static"
   OFF)
+
+option (Seastar_INITIAL_EXEC_TLS
+  "Use the initial-exec model for thread-local storage in shared libraries. Disable to allow loading them with dlopen(). No effect when building static libraries."
+  ON)
+
 # We set the following environment variables
 # * ASAN_OPTIONS=disable_coredump=0:abort_on_error=1:detect_stack_use_after_return=1:verify_asan_link_order=0
 #   By default ASan disables core dumps because they used to be
@@ -935,14 +940,19 @@ if (CMAKE_CXX_STANDARD GREATER_EQUAL 23)
 endif ()
 
 if (BUILD_SHARED_LIBS)
-  # use initial-exec TLS, as it puts the TLS variables in the static TLS space
-  # instead of allocating them using malloc. otherwise intercepting mallocs and
-  # friends could lead to recursive call of malloc functions when a dlopen'ed
-  # shared object references a TLS variable and it in turn uses malloc. the
-  # downside of this workaround is that the static TLS space is used, and it is
-  # a global resource.
-  list (APPEND Seastar_PRIVATE_CXX_FLAGS
-    $<$<IN_LIST:$<CONFIG>,RelWithDebInfo;Dev>:-ftls-model=initial-exec>)
+  if (Seastar_INITIAL_EXEC_TLS)
+    # use initial-exec TLS, as it accesses TLS variables directly instead of
+    # calling a function to find them, and as it puts them in the static TLS space
+    # instead of allocating them using malloc. otherwise intercepting mallocs
+    # and friends could lead to recursive call of malloc functions when a
+    # dlopen'ed shared object references a TLS variable and it in turn uses
+    # malloc. the downside is that the static TLS space is a global resource,
+    # sized when the program starts: a library that is linked to the program
+    # always gets its share, but dlopen() of a library with as many TLS
+    # variables as libseastar.so has fails. Seastar_INITIAL_EXEC_TLS=OFF falls
+    # back to the compiler's default model for such users.
+    list (APPEND Seastar_PRIVATE_CXX_FLAGS -ftls-model=initial-exec)
+  endif ()
 else ()
   list (APPEND Seastar_PRIVATE_CXX_FLAGS -fvisibility=hidden)
 endif ()
