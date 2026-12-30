@@ -231,11 +231,10 @@ void qp::build_sw_reta(const std::map<unsigned, float>& cpu_weights) {
     _sw_reta = reta;
 }
 
-future<>
+void
 device::receive(std::function<future<> (packet)> next_packet) {
-    auto sub = _queues[this_shard_id()]->_rx_stream.listen(std::move(next_packet));
+    _queues[this_shard_id()]->_rx_fn = std::move(next_packet);
     _queues[this_shard_id()]->rx_start();
-    return sub.done();
 }
 
 void device::set_local_queue(std::unique_ptr<qp> dev) {
@@ -260,8 +259,7 @@ interface::interface(std::shared_ptr<device> dev)
     : _dev(dev)
     , _hw_address(_dev->hw_address())
     , _hw_features(_dev->hw_features()) {
-    // FIXME: ignored future
-    (void)_dev->receive([this] (packet p) {
+    _dev->receive([this] (packet p) {
         return dispatch_packet(std::move(p));
     });
     dev->local_queue().register_packet_provider([this, idx = 0u] () mutable {

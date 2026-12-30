@@ -447,6 +447,9 @@ seastar_add_test (ip
 seastar_add_test (ipv6
   SOURCES ipv6_test.cc)
 
+seastar_add_test (native_net
+  SOURCES native_net_test.cc)
+
 seastar_add_test (network_interface
   SOURCES network_interface_test.cc)
 
