@@ -2,8 +2,11 @@
 
 import abc
 import argparse
+import array
+import collections
 import distutils.util
 import enum
+import fcntl
 import functools
 import glob
 import http.client
@@ -16,6 +19,8 @@ import pathlib
 import pyudev
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import urllib.request
@@ -25,7 +30,6 @@ import shlex
 import psutil
 import mmap
 import datetime
-import dataclasses
 
 dry_run_mode = False
 def perftune_print(log_msg, *args, **kwargs):
@@ -64,11 +68,42 @@ def run_hwloc_calc(prog_args):
     """
     return run_read_only_command(['hwloc-calc'] + prog_args).rstrip()
 
-def run_ethtool(prog_args):
+# From linux/sockios.h and linux/ethtool.h
+SIOCETHTOOL = 0x8946
+ETHTOOL_GDRVINFO = 0x03
+ETHTOOL_GFLAGS = 0x25
+ETHTOOL_SFLAGS = 0x26
+ETHTOOL_GCHANNELS = 0x3c
+ETHTOOL_SCHANNELS = 0x3d
+ETH_FLAG_NTUPLE = 1 << 27
+
+# struct ethtool_channels without the leading cmd field
+EthtoolChannels = collections.namedtuple('EthtoolChannels', 'max_rx max_tx max_other max_combined '
+                                                            'rx_count tx_count other_count combined_count')
+
+def ethtool_ioctl(iface, data):
     """
-    Returns a list of strings - each representing a single line of ethtool output.
+    Runs a SIOCETHTOOL ioctl on a given interface.
+
+    :param iface: network interface name
+    :param data: a packed struct ethtool_* that starts with the ETHTOOL_* command
+    :return: the struct as the kernel filled it
+    :raises OSError: e.g. with errno.EOPNOTSUPP when the NIC doesn't support the command
     """
-    return run_read_only_command(['ethtool'] + prog_args).splitlines()
+    buf = array.array('B', data)
+    # struct ifreq: char ifr_name[16], then a union whose ifr_data member points to the ethtool struct
+    ifreq = struct.pack('16sP16x', iface.encode(), buf.buffer_info()[0])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        fcntl.ioctl(s, SIOCETHTOOL, ifreq)
+    return buf.tobytes()
+
+def ethtool_get_channels(iface):
+    """
+    :param iface: network interface name
+    :return: EthtoolChannels; a zero maximum means the NIC has no channels of that type
+    :raises OSError: when the NIC doesn't support ETHTOOL_GCHANNELS
+    """
+    return EthtoolChannels(*struct.unpack('9I', ethtool_ioctl(iface, struct.pack('I32x', ETHTOOL_GCHANNELS)))[1:])
 
 def fwriteln(fname, line, log_message, log_errors=True):
     try:
@@ -679,70 +714,6 @@ class PerfTunerBase(metaclass=abc.ABCMeta):
         self.__is_aws_i3_nonmetal_instance = False
 
 
-def _ethtool_label(label):
-    """
-    Field factory that attaches an ethtool output label to a dataclass field.
-    """
-    return dataclasses.field(metadata={'label': label})
-
-
-@dataclasses.dataclass
-class LabeledDataclass:
-    """
-    Base for dataclasses whose fields carry ``metadata={'label': ...}``.
-    Provides a class-level mapping from lowercased labels to field names.
-    """
-
-    @classmethod
-    def _validate_labels(cls):
-        """
-        Verify that every field has a ``'label'`` metadata entry.
-        Raises ``TypeError`` if any field is missing one.
-        """
-        unlabeled = [f.name for f in dataclasses.fields(cls) if 'label' not in f.metadata]
-        if unlabeled:
-            raise TypeError(f"{cls.__name__}: fields {unlabeled} are missing 'label' metadata")
-
-    @classmethod
-    def label_to_field_name(cls):
-        """
-        Return a dict mapping ``label.lower()`` → field name.
-        """
-        cls._validate_labels()
-        return {f.metadata['label'].lower(): f.name for f in dataclasses.fields(cls)}
-
-    @classmethod
-    def labels(cls):
-        """
-        Return the list of label strings in field-definition order.
-        """
-        cls._validate_labels()
-        return [f.metadata['label'] for f in dataclasses.fields(cls)]
-
-
-@dataclasses.dataclass
-class EthtoolChannelPropertiesValues(LabeledDataclass):
-    """
-    RX / TX / Other / Combined channel counts from a single ``ethtool -l``
-    section.  ``None`` means the device reported ``n/a``.
-    """
-
-    rx: int | None = _ethtool_label('RX')
-    tx: int | None = _ethtool_label('TX')
-    other: int | None = _ethtool_label('Other')
-    combined: int | None = _ethtool_label('Combined')
-
-
-@dataclasses.dataclass
-class EthtoolLChannelInfo(LabeledDataclass):
-    """
-    Both sections of ``ethtool -l`` output.
-    """
-
-    preset_maximums: EthtoolChannelPropertiesValues = _ethtool_label('Pre-set maximums')
-    current_hardware_settings: EthtoolChannelPropertiesValues = _ethtool_label('Current hardware settings')
-
-
 #################################################
 class NetPerfTuner(PerfTunerBase):
     def __init__(self, args):
@@ -762,72 +733,6 @@ class NetPerfTuner(PerfTunerBase):
 
 
 #### Public methods ############################
-    @staticmethod
-    def __get_ethtool_l_info(iface: str) -> EthtoolLChannelInfo:
-        """
-        Run ``ethtool -l <iface>`` and return its parsed output.
-
-        :param iface: network interface name
-        :return: :class:`EthtoolLChannelInfo`
-        :raises ValueError: on missing or malformed sections
-        """
-        lines = run_ethtool(['-l', iface])
-
-        # Example of the ``ethtool -l <iface>`` command output:
-        #
-        #         $ ethtool -l enP16753s1
-        #         Channel parameters for enP16753s1:
-        #         Pre-set maximums:
-        #         RX:		n/a
-        #         TX:		n/a
-        #         Other:		n/a
-        #         Combined:	16
-        #         Current hardware settings:
-        #         RX:		n/a
-        #         TX:		n/a
-        #         Other:		n/a
-        #         Combined:	2
-        #
-        # As we can see there are 2 sections: "Pre-set maximums" and "Current hardware settings".
-        # The structure of each of the two sections is exactly the same and values can be either "n/a" or an integer.
-
-        prop_label_to_field = EthtoolChannelPropertiesValues.label_to_field_name()
-        section_label_to_field = EthtoolLChannelInfo.label_to_field_name()
-
-        section_re = re.compile(rf'^({"|".join(re.escape(l) for l in EthtoolLChannelInfo.labels())})\s*:', re.I)
-        channel_re = re.compile(rf'^\s*({"|".join(EthtoolChannelPropertiesValues.labels())})\s*:\s*(.+?)\s*$', re.I)
-
-        def parse_value(raw):
-            return None if raw.strip().lower() == 'n/a' else int(raw)
-
-        def parse_block(start):
-            vals = {}
-            for line in lines[start:]:
-                if section_re.match(line):
-                    break
-                m = channel_re.match(line)
-                if m:
-                    vals[prop_label_to_field[m.group(1).lower()]] = parse_value(m.group(2))
-            missing = [l for l in EthtoolChannelPropertiesValues.labels() if prop_label_to_field[l.lower()] not in vals]
-            if missing:
-                raise ValueError(f"ethtool -l: missing channel keys {missing}")
-            return EthtoolChannelPropertiesValues(**vals)
-
-        section_starts = {}
-        for idx, line in enumerate(lines):
-            m = section_re.match(line)
-            if m:
-                section_starts[m.group(1).lower()] = idx + 1
-
-        missing_sections = [l for l in EthtoolLChannelInfo.labels() if l.lower() not in section_starts]
-        if missing_sections:
-            raise ValueError(f"ethtool -l: missing sections {missing_sections}")
-
-        return EthtoolLChannelInfo(**{
-            section_label_to_field[label]: parse_block(start)
-            for label, start in section_starts.items()
-        })
-
     def tune(self):
         """
         Tune the networking server configuration.
@@ -977,9 +882,13 @@ class NetPerfTuner(PerfTunerBase):
         else:
             try:
                 print("Trying to {} ntuple filtering HW offload for {}...".format(op.lower(), iface), end='')
-                run_one_command(['ethtool','-K', iface, 'ntuple', value], stderr=subprocess.DEVNULL)
+                # Note: legacy ETHTOOL_GFLAGS/SFLAGS writes back the other legacy flags (LRO, VLAN offloads, rxhash)
+                # as currently active; switch to ETHTOOL_SFEATURES with a single-bit mask if that ever matters
+                flags = struct.unpack('II', ethtool_ioctl(iface, struct.pack('II', ETHTOOL_GFLAGS, 0)))[1]
+                flags = flags | ETH_FLAG_NTUPLE if value == 'on' else flags & ~ETH_FLAG_NTUPLE
+                ethtool_ioctl(iface, struct.pack('II', ETHTOOL_SFLAGS, flags))
                 print("ok")
-            except:
+            except OSError:
                 print("not supported")
 
     def __setup_rps(self, iface, mask):
@@ -1209,21 +1118,11 @@ class NetPerfTuner(PerfTunerBase):
     def __get_driver_name(self, iface):
         """
         :param iface: Interface to check
-        :return: driver name from ethtool
+        :return: driver name from ETHTOOL_GDRVINFO
         """
-
-        driver_name = ''
-        ethtool_i_lines = run_ethtool(['-i', iface])
-        driver_re = re.compile("driver:")
-        driver_lines = list(filter(lambda one_line: driver_re.search(one_line), ethtool_i_lines))
-
-        if driver_lines:
-            if len(driver_lines) > 1:
-                raise Exception("More than one 'driver:' entries in the 'ethtool -i {}' output. Unable to continue.".format(iface))
-
-            driver_name = driver_lines[0].split()[1].strip()
-
-        return driver_name
+        # struct ethtool_drvinfo: u32 cmd, char driver[32], ... (196 bytes in total)
+        drvinfo = ethtool_ioctl(iface, struct.pack('I192x', ETHTOOL_GDRVINFO))
+        return drvinfo[4:36].split(b'\0', 1)[0].decode()
 
     def __learn_irqs_one(self, iface):
         """
@@ -1368,7 +1267,7 @@ class NetPerfTuner(PerfTunerBase):
 
         # Take a special care of mlx5 devices: they double the number of RPS CPUs in kernel/driver versions 5.3-6.0
         # in order to serve XSK by the higher RPS queues and RSS by the lower ones.
-        # The RSS queues count corresponds to the used "combined" value returned by 'ethtool -l <iface>'.
+        # The RSS queues count corresponds to the used "combined" channels count (ETHTOOL_GCHANNELS).
         #
         # The sanity was restored by this commit:
         #
@@ -1379,10 +1278,9 @@ class NetPerfTuner(PerfTunerBase):
         #     net/mlx5e: xsk: Use queue indices starting from 0 for XSK queues
         #
         if self.__get_driver_name(iface).startswith("mlx5"):
-            ethtool_l_data = self.__get_ethtool_l_info(iface)
-            if (ethtool_l_data.current_hardware_settings.combined is not None and
-                    ethtool_l_data.current_hardware_settings.combined * 2 == len(sorted_rps_cpus)):
-                sorted_rps_cpus = sorted_rps_cpus[:ethtool_l_data.current_hardware_settings.combined]
+            combined = ethtool_get_channels(iface).combined_count
+            if combined and combined * 2 == len(sorted_rps_cpus):
+                sorted_rps_cpus = sorted_rps_cpus[:combined]
 
         return sorted_rps_cpus
 
@@ -1391,14 +1289,15 @@ class NetPerfTuner(PerfTunerBase):
         """
         Try to set the number of Rx channels of a given interface to a given value.
 
-        Rx channels of any NIC can be configured using 'ethtool -L' command using one of the following semantics:
+        Rx channels of any NIC can be configured with ETHTOOL_SCHANNELS using one of the following semantics
+        (the equivalent ethtool commands are printed in a dry run):
 
         ethtool -L <iface> rx <count>
         or
         ethtool -L <iface> combined <count>
 
         If a specific semantics is not supported by a given NIC or if changing the number of channels is not supported
-        ethtool is going to return an error.
+        the ioctl is going to return an error.
 
         Instead of parsing and trying to detect which one of the following semantics a given interface supports we will
         simply try to use both semantics till either one of them succeeds or both fail.
@@ -1410,12 +1309,19 @@ class NetPerfTuner(PerfTunerBase):
         """
         options = ["rx", "combined"]
         for o in options:
-            try:
-                cmd = ['ethtool', '-L', iface, o, f"{count}"]
-                perftune_print(f"Executing: {' '.join(cmd)}")
-                run_one_command(cmd, stderr=subprocess.DEVNULL)
+            cmd = ['ethtool', '-L', iface, o, f"{count}"]
+            perftune_print(f"Executing: {' '.join(cmd)}")
+            if dry_run_mode:
+                run_one_command(cmd)
                 return True
-            except subprocess.CalledProcessError:
+            try:
+                cur = ethtool_get_channels(iface)
+                new = cur._replace(**{f"{o}_count": count})
+                # Like netlink ethtool: don't make the driver reconfigure the NIC for an unchanged value
+                if new != cur:
+                    ethtool_ioctl(iface, struct.pack('9I', ETHTOOL_SCHANNELS, *new))
+                return True
+            except OSError:
                 pass
 
         return False
@@ -1423,16 +1329,15 @@ class NetPerfTuner(PerfTunerBase):
     def __max_rx_channels_count(self, iface):
         """
         :param iface: NIC interface name, e.g. eth4
-        :return: the maximum number of Rx channels from 'ethtool -l' ("RX" or "Combined" pre-set maximum), or None
+        :return: the maximum number of Rx channels from ETHTOOL_GCHANNELS ("RX" or "Combined" pre-set maximum), or None
                  when the NIC doesn't report it
         """
         try:
-            maximums = self.__get_ethtool_l_info(iface).preset_maximums
-        except (subprocess.CalledProcessError, ValueError):
+            channels = ethtool_get_channels(iface)
+        except OSError:
             return None
 
-        # Old ioctl-based ethtool prints 0 rather than n/a for a missing maximum
-        return maximums.rx or maximums.combined or None
+        return channels.max_rx or channels.max_combined or None
 
     def __setup_one_tunable_iface(self, iface):
         # Set Rx channels count to a number of IRQ CPUs unless an explicit count is given
