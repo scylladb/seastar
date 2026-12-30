@@ -846,11 +846,14 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
     // Classes size their demand in tokens, the bucket splits tokens by
     // demand units, so they need to know what a unit is worth this poll:
     // what the disk generates over the poll interval divided by the demand
-    // of everybody, this shard included, as the bucket knew it last.
+    // of everybody, this shard included, as the bucket knew it last. The
+    // shard's pouch holds no more than the bucket's burst limit though, so
+    // after a longer interval the tokens above it never arrive, and a unit
+    // is worth less than the disk's output says.
     void update_exchange_rate(io_queue::clock_type::time_point now, boost::container::static_vector<stream, 2>& streams) noexcept {
         for (unsigned si = 0; si < streams.size(); si++) {
             auto& tb = streams[si].out.token_bucket();
-            auto generated = tb.accumulated_in(now - _last_poll);
+            auto generated = std::min(tb.accumulated_in(now - _last_poll), tb.limit());
             auto total = tb.total_demand();
             _tokens_per_unit[si] = total > 0 ? double(generated) / total : 0;
         }
