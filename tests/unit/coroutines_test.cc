@@ -24,6 +24,9 @@
 #include <ranges>
 #include <any>
 #include <expected>
+#include <forward_list>
+#include <map>
+#include <sstream>
 
 #include <seastar/core/circular_buffer.hh>
 #include <seastar/core/coroutine.hh>
@@ -36,6 +39,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/coroutine/preemptible_for_each.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/try_future.hh>
@@ -537,6 +541,169 @@ SEASTAR_TEST_CASE(test_maybe_yield) {
     done = true;
     co_await std::move(spinner_fut);
     BOOST_REQUIRE(true); // the test will hang if it doesn't work.
+}
+
+namespace {
+
+template <typename Range, typename Func>
+concept can_preemptible_for_each = requires (Range& r, Func f) { coroutine::preemptible_for_each(r, f); };
+
+// Asynchronous functions must be rejected, as their future would be ignored.
+static_assert(can_preemptible_for_each<std::vector<int>, void (*)(int)>);
+static_assert(!can_preemptible_for_each<std::vector<int>, future<> (*)(int)>);
+
+// Causes the next preemption check to succeed, in all build modes.
+void exhaust_task_quota() {
+    while (!need_preempt()) {
+    }
+}
+
+template <typename Container>
+future<> check_preemptible_for_each(const Container& c, size_t batch_size) {
+    std::vector<int> expected(c.begin(), c.end());
+
+    std::vector<int> seen;
+    co_await coroutine::preemptible_for_each(c, [&] (const int& x) {
+        seen.push_back(x);
+    }, batch_size);
+    BOOST_REQUIRE(seen == expected);
+}
+
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each) {
+    for (int size : {0, 1, 7, 8, 9, 1000}) {
+        auto v = std::views::iota(0, size) | std::views::common;
+        for (size_t batch_size : {size_t(1), size_t(8), size_t(128), std::numeric_limits<size_t>::max()}) {
+            co_await check_preemptible_for_each(std::vector<int>(v.begin(), v.end()), batch_size);
+            co_await check_preemptible_for_each(std::forward_list<int>(v.begin(), v.end()), batch_size);
+        }
+    }
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_modifies_elements) {
+    std::map<int, int> m;
+    for (int i = 0; i < 1000; ++i) {
+        m[i] = i;
+    }
+    co_await coroutine::preemptible_for_each(m, [] (auto& e) { e.second += 1; });
+    for (auto& [k, v] : m) {
+        BOOST_REQUIRE_EQUAL(v, k + 1);
+    }
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_narrow_difference_type) {
+    // The range's difference type is int, which cannot represent these batch sizes
+    auto range = std::views::iota(uint8_t(0), uint8_t(5));
+    static_assert(sizeof(std::ranges::range_difference_t<decltype(range)>) < sizeof(size_t));
+    for (size_t batch_size : {size_t(1) << 32, std::numeric_limits<size_t>::max()}) {
+        std::vector<int> seen;
+        co_await coroutine::preemptible_for_each(range, [&] (int x) {
+            seen.push_back(x);
+        }, batch_size);
+        BOOST_REQUIRE(seen == std::vector<int>({0, 1, 2, 3, 4}));
+    }
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_member_function) {
+    struct item {
+        int visits = 0;
+        void visit() { ++visits; }
+    };
+    std::vector<item> v(5);
+    co_await coroutine::preemptible_for_each(v, &item::visit);
+    std::forward_list<item> l(5);
+    co_await coroutine::preemptible_for_each(l, &item::visit);
+    BOOST_REQUIRE(std::ranges::all_of(v, [] (auto& i) { return i.visits == 1; }));
+    BOOST_REQUIRE(std::ranges::all_of(l, [] (auto& i) { return i.visits == 1; }));
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_input_range) {
+    std::istringstream in("1 2 3 4 5");
+    int sum = 0;
+    // Also checks that a temporary range lives long enough.
+    co_await coroutine::preemptible_for_each(std::ranges::istream_view<int>(in), [&] (int x) {
+        sum += x;
+        exhaust_task_quota();
+    }, 2);
+    BOOST_REQUIRE_EQUAL(sum, 15);
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_temporary_range) {
+    int sum = 0;
+    co_await coroutine::preemptible_for_each(std::vector<int>{1, 2, 3, 4, 5}, [&] (int x) {
+        sum += x;
+        exhaust_task_quota();
+    }, 2);
+    BOOST_REQUIRE_EQUAL(sum, 15);
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_yields_between_batches) {
+    const std::vector<int> v(12);
+
+    // Runs whenever the loop yields.
+    unsigned yields = 0;
+    bool done = false;
+    auto observer = [] (unsigned& yields, bool& done) -> future<> {
+        while (!done) {
+            ++yields;
+            co_await seastar::yield();
+        }
+    } (yields, done);
+
+    // For each element, how many times the observer ran before it.
+    std::vector<unsigned> seen;
+    co_await coroutine::preemptible_for_each(v, [&] (int) {
+        seen.push_back(yields);
+        exhaust_task_quota();
+    }, 4);
+    done = true;
+    co_await std::move(observer);
+
+    BOOST_REQUIRE_EQUAL(seen.size(), v.size());
+    for (size_t i = 1; i < seen.size(); ++i) {
+        if (i % 4) {
+            BOOST_REQUIRE_EQUAL(seen[i], seen[i - 1]);
+        } else {
+#ifndef SEASTAR_SHUFFLE_TASK_QUEUE
+            BOOST_REQUIRE_GT(seen[i], seen[i - 1]);
+#else
+            // The loop may be scheduled again before the observer.
+            BOOST_REQUIRE_GE(seen[i], seen[i - 1]);
+#endif
+        }
+    }
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_exception) {
+    const std::vector<int> v{0, 1, 2, 3, 4, 5};
+    // Throw both before and after yielding
+    for (int throw_at : {0, 1, 4, 5}) {
+        int calls = 0;
+        auto func = [&] (int x) {
+            ++calls;
+            exhaust_task_quota();
+            if (x == throw_at) {
+                throw std::runtime_error("preemptible_for_each");
+            }
+        };
+        BOOST_REQUIRE_EXCEPTION(co_await coroutine::preemptible_for_each(v, func, 2),
+                std::runtime_error, [] (auto& e) { return e.what() == std::string("preemptible_for_each"); });
+        BOOST_REQUIRE_EQUAL(calls, throw_at + 1);
+    }
+}
+
+SEASTAR_TEST_CASE(test_preemptible_for_each_scheduling_group) {
+    auto sg = co_await create_scheduling_group("preemptible_for_each", 100);
+    const std::vector<int> v(10);
+    co_await with_scheduling_group(sg, coroutine::lambda([&] () -> future<> {
+        co_await coroutine::preemptible_for_each(v, [&] (int) {
+            BOOST_REQUIRE(current_scheduling_group() == sg);
+            exhaust_task_quota();
+        }, 2);
+        BOOST_REQUIRE(current_scheduling_group() == sg);
+    }));
+    co_await destroy_scheduling_group(sg);
 }
 
 #ifndef __clang__

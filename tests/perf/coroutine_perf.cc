@@ -25,11 +25,13 @@
 #include <seastar/core/when_all.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/coroutine/preemptible_for_each.hh>
 #include <seastar/coroutine/try_future.hh>
 #include <seastar/coroutine/generator.hh>
 #include <seastar/core/circular_buffer_fixed_capacity.hh>
 #include <seastar/util/later.hh>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace seastar;
@@ -126,6 +128,61 @@ PERF_TEST_C(coroutine_test, when_all_succeed_ready_chain)
 PERF_TEST_C(coroutine_test, maybe_yield)
 {
     co_await coroutine::maybe_yield();
+}
+
+// Compare ways to iterate over a range without stalling. Results are per element.
+struct preemptible_iteration {
+    std::vector<uint32_t> vec;
+    std::unordered_map<uint64_t, uint64_t> map;
+
+    preemptible_iteration() {
+        for (uint64_t i = 0; i < 10000; ++i) {
+            vec.push_back(i * 2654435761u);
+            map.emplace(i * 0x9e3779b97f4a7c15u, i);
+        }
+    }
+};
+
+PERF_TEST_CN(preemptible_iteration, vector_maybe_yield)
+{
+    uint64_t sum = 0;
+    for (auto x : vec) {
+        co_await coroutine::maybe_yield();
+        sum += x;
+    }
+    perf_tests::do_not_optimize(sum);
+    co_return vec.size();
+}
+
+PERF_TEST_CN(preemptible_iteration, vector_preemptible_for_each)
+{
+    uint64_t sum = 0;
+    co_await coroutine::preemptible_for_each(vec, [&] (uint32_t x) {
+        sum += x;
+    });
+    perf_tests::do_not_optimize(sum);
+    co_return vec.size();
+}
+
+PERF_TEST_CN(preemptible_iteration, map_maybe_yield)
+{
+    uint64_t sum = 0;
+    for (auto& e : map) {
+        co_await coroutine::maybe_yield();
+        sum += e.second;
+    }
+    perf_tests::do_not_optimize(sum);
+    co_return map.size();
+}
+
+PERF_TEST_CN(preemptible_iteration, map_preemptible_for_each)
+{
+    uint64_t sum = 0;
+    co_await coroutine::preemptible_for_each(map, [&] (auto& e) {
+        sum += e.second;
+    });
+    perf_tests::do_not_optimize(sum);
+    co_return map.size();
 }
 
 namespace {
