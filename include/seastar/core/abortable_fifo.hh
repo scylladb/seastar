@@ -23,12 +23,17 @@
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
-#include <seastar/core/chunked_fifo.hh>
 #include <seastar/util/assert.hh>
 
+#include <algorithm>
+#include <array>
+#include <iterator>
+#include <list>
 #include <memory>
+#include <boost/intrusive/list.hpp>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 namespace seastar {
 
@@ -70,56 +75,211 @@ template <typename T, typename OnAbort = noop_aborter<T>>
 requires aborter<OnAbort, T>
 class abortable_fifo {
 private:
-    struct entry {
-        std::optional<T> payload; // disengaged means that it's expired
+    // Keep the singleton representation small. Only entries in pooled chunks
+    // need a non-owning pointer to their chunk.
+    struct entry_base {
+        std::optional<T> payload;
         optimized_optional<abort_source::subscription> sub;
-        entry(T&& payload_) : payload(std::move(payload_)) {}
-        entry(const T& payload_) : payload(payload_) {}
-        entry(T payload_, abortable_fifo& ef, abort_source& as)
-                : payload(std::move(payload_))
-                , sub(as.subscribe([this, &ef] (const std::optional<std::exception_ptr>& ex_opt) noexcept {
-                    ef.expire(*this, ex_opt);
-                })) {}
-        entry() = default;
-        entry(entry&& x) = delete;
-        entry(const entry& x) = delete;
+        entry_base(T&& value) : payload(std::move(value)) {}
+        entry_base(const T& value) : payload(value) {}
+        entry_base(T value, abortable_fifo& fifo, abort_source& as) {
+            reset(std::move(value), fifo, as);
+        }
+        void reset() noexcept {}
+        void reset(T&& value) { payload.emplace(std::move(value)); }
+        void reset(const T& value) { payload.emplace(value); }
+        void reset(T&& value, abortable_fifo& fifo, abort_source& as) {
+            payload.emplace(std::move(value));
+            try {
+                sub = as.subscribe([this, &fifo] (const std::optional<std::exception_ptr>& ex) noexcept {
+                    fifo.expire(*this, ex);
+                });
+            } catch (...) {
+                payload.reset();
+                throw;
+            }
+        }
+        entry_base() = default;
+        entry_base(entry_base&&) = delete;
+        entry_base(const entry_base&) = delete;
     };
 
-    // If engaged, represents the first element.
-    // This is to avoid large allocations done by chunked_fifo for single-element cases.
-    // abortable_fifo is used to implement wait lists in synchronization primitives
-    // and in some uses it's common to have at most one waiter.
-    std::unique_ptr<entry> _front;
+    struct chunk;
+    struct entry : entry_base {
+        chunk* owner = nullptr;
+        // The members initialize their empty state without clearing unused storage.
+        entry() noexcept {}
+    };
+    static_assert(std::is_nothrow_default_constructible_v<entry>);
+    using chunks = std::list<chunk>;
+    static constexpr size_t chunk_size = 128;
+    struct chunk {
+        union slot {
+            entry value;
+            slot() noexcept {}
+            ~slot() {}
+        };
+        std::array<slot, chunk_size> nodes;
+        boost::intrusive::list_member_hook<> link;
+        typename chunks::iterator position;
+        size_t read = 0;
+        size_t write = 0;
+        size_t live = 0;
 
-    // There is an invariant that the front element is never expired.
-    chunked_fifo<entry> _list;
+        // Value-initialization must not clear the unconstructed entry slots.
+        chunk() noexcept {}
+
+        void clear() noexcept {
+            for (size_t i = 0; i != write; ++i) {
+                std::destroy_at(&nodes[i].value);
+            }
+            read = write = live = 0;
+        }
+
+        ~chunk() { clear(); }
+    };
+    using chunk_list = boost::intrusive::list<chunk,
+            boost::intrusive::member_hook<chunk, decltype(chunk::link), &chunk::link>>;
+
+    struct storage {
+        // Owning chunks never move. The intrusive lists only track which
+        // chunks contain live entries and which are available for reuse.
+        chunk initial;
+        chunks additional;
+        chunk_list active;
+        chunk_list spare;
+        size_t capacity = chunk_size;
+        size_t reserved = 0;
+
+        storage() { spare.push_back(initial); }
+
+        void add_chunk() {
+            additional.emplace_back();
+            auto position = std::prev(additional.end());
+            position->position = position;
+            spare.push_back(*position);
+            capacity += chunk_size;
+        }
+
+        entry& acquire() {
+            if (active.empty() || active.back().write == chunk_size) {
+                if (spare.empty()) {
+                    add_chunk();
+                }
+                auto& c = spare.front();
+                spare.pop_front();
+                active.push_back(c);
+            }
+            auto& c = active.back();
+            auto& e = *std::construct_at(&c.nodes[c.write].value);
+            e.owner = &c;
+            ++c.write;
+            ++c.live;
+            return e;
+        }
+
+        void trim_spares() noexcept {
+            // Keep one spare chunk, or explicit reserved capacity. The
+            // embedded initial chunk cannot be freed separately from storage.
+            while (spare.size() > 1 && capacity - chunk_size >= reserved) {
+                auto position = spare.begin();
+                if (&*position == &initial) {
+                    ++position;
+                }
+                auto& c = *position;
+                spare.erase(position);
+                capacity -= chunk_size;
+                additional.erase(c.position);
+            }
+        }
+
+        void release(entry& e) noexcept {
+            auto& c = *e.owner;
+            // Expiry resets the payload before releasing its unlinked callback.
+            // An intact payload without a live subscription needs no detachment.
+            if (!e.payload || e.sub) {
+                e.sub = std::nullopt;
+            }
+            e.payload.reset();
+            if (--c.live) {
+                // Tombstones remain only in chunks pinned by live entries.
+                // Advancing across them visits at most chunk_size slots.
+                while (!c.nodes[c.read].value.payload) {
+                    ++c.read;
+                }
+                return;
+            }
+            active.erase(active.iterator_to(c));
+            c.clear();
+            spare.push_back(c);
+            trim_spares();
+        }
+
+        entry& front() noexcept {
+            auto& c = active.front();
+            return c.nodes[c.read].value;
+        }
+
+        entry& back() noexcept {
+            auto& c = active.back();
+            auto i = c.write;
+            while (!c.nodes[--i].value.payload) {
+            }
+            return c.nodes[i].value;
+        }
+    };
+
+    std::unique_ptr<entry_base> _front;
+    // Without reserve() or earlier multiple entries, an empty or singleton
+    // queue needs no pool or its bookkeeping.
+    std::unique_ptr<storage> _storage;
     OnAbort _on_abort;
     size_t _size = 0;
 
-    // Expires an element whose abort source was triggered. This may destroy
-    // the element, and with it the abort callback that called this function,
-    // so only the container may be used afterwards.
-    void expire(entry& e, const std::optional<std::exception_ptr>& ex_opt) noexcept {
+    template <typename... Args>
+    entry& append(Args&&... args) {
+        if (!_storage) {
+            _storage = std::make_unique<storage>();
+        }
+        auto& e = _storage->acquire();
+        try {
+            e.reset(std::forward<Args>(args)...);
+        } catch (...) {
+            _storage->release(e);
+            trim_storage();
+            throw;
+        }
+        return e;
+    }
+
+    void trim_storage() noexcept {
+        if (!_size && _storage && !_storage->reserved) {
+            _storage.reset();
+        }
+    }
+
+    void retire(entry& e) noexcept {
+        _storage->release(e);
+    }
+
+    // Expiry can destroy the entry and its currently executing subscription.
+    // Only the container may be used after retiring the entry.
+    void expire(entry_base& e, const std::optional<std::exception_ptr>& ex_opt) noexcept {
         if constexpr (aborter_ex<OnAbort, T>) {
             _on_abort(*e.payload, ex_opt);
         } else {
             _on_abort(*e.payload);
         }
-        e.payload = std::nullopt;
+        e.payload.reset();
         --_size;
-        drop_expired_front();
+        if (_front.get() == &e) {
+            _front.reset();
+        } else {
+            retire(static_cast<entry&>(e));
+        }
+        trim_storage();
         if constexpr (aborter_with_after_abort<OnAbort>) {
             _on_abort.after_abort();
-        }
-    }
-
-    // Ensures that front() is not expired by dropping expired elements from the front.
-    void drop_expired_front() noexcept {
-        while (!_list.empty() && !_list.front().payload) {
-            _list.pop_front();
-        }
-        if (_front && !_front->payload) {
-            _front.reset();
         }
     }
 public:
@@ -160,7 +320,7 @@ public:
         if (_front) {
             return *_front->payload;
         }
-        return *_list.front().payload;
+        return *_storage->front().payload;
     }
 
     /// Returns a reference to the element in the front.
@@ -169,7 +329,7 @@ public:
         if (_front) {
             return *_front->payload;
         }
-        return *_list.front().payload;
+        return *_storage->front().payload;
     }
 
     /// Returns the number of elements contained.
@@ -180,20 +340,28 @@ public:
     }
 
     /// Reserves storage in the container for at least 'size' elements.
-    /// Note that expired elements may also take space when they are not in the front of the queue.
     ///
     /// Doesn't give any guarantees about exception safety of subsequent push_back().
     void reserve(size_t size) {
-        return _list.reserve(size);
+        if (!size) {
+            return;
+        }
+        if (!_storage) {
+            _storage = std::make_unique<storage>();
+        }
+        _storage->reserved = std::max(_storage->reserved, size);
+        while (_storage->capacity < size) {
+            _storage->add_chunk();
+        }
     }
 
     /// Adds element to the back of the queue.
     /// The element will never expire.
     void push_back(const T& payload) {
         if (_size == 0) {
-            _front = std::make_unique<entry>(payload);
+            _front = std::make_unique<entry_base>(payload);
         } else {
-            _list.emplace_back(payload);
+            append(payload);
         }
         ++_size;
     }
@@ -202,9 +370,9 @@ public:
     /// The element will never expire.
     void push_back(T&& payload) {
         if (_size == 0) {
-            _front = std::make_unique<entry>(std::move(payload));
+            _front = std::make_unique<entry_base>(std::move(payload));
         } else {
-            _list.emplace_back(std::move(payload));
+            append(std::move(payload));
         }
         ++_size;
     }
@@ -221,9 +389,9 @@ public:
             return;
         }
         if (_size == 0) {
-            _front = std::make_unique<entry>(std::move(payload), *this, as);
+            _front = std::make_unique<entry_base>(std::move(payload), *this, as);
         } else {
-            _list.emplace_back(std::move(payload), *this, as);
+            append(std::move(payload), *this, as);
         }
         ++_size;
     }
@@ -232,15 +400,21 @@ public:
     template<typename... U>
     T& emplace_back(U&&... args) {
         if (_size == 0) {
-            _front = std::make_unique<entry>();
+            _front = std::make_unique<entry_base>();
             _front->payload.emplace(std::forward<U>(args)...);
             _size = 1;
             return *_front->payload;
         } else {
-            _list.emplace_back();
-            _list.back().payload.emplace(std::forward<U>(args)...);
+            auto& e = append();
+            try {
+                e.payload.emplace(std::forward<U>(args)...);
+            } catch (...) {
+                retire(e);
+                trim_storage();
+                throw;
+            }
             ++_size;
-            return *_list.back().payload;
+            return *e.payload;
         }
     }
 
@@ -250,9 +424,9 @@ public:
     /// Cannot be called on an element that si already associated
     /// with an abort source.
     void make_back_abortable(abort_source& as) {
-        entry* e = _front.get();
-        if (!_list.empty()) {
-            e = &_list.back();
+        entry_base* e = _front.get();
+        if (_storage && !_storage->active.empty()) {
+            e = &_storage->back();
         }
         SEASTAR_ASSERT(!e->sub);
         auto aborter = [this, e] (const std::optional<std::exception_ptr>& ex_opt) noexcept {
@@ -268,13 +442,13 @@ public:
     /// Removes the element at the front.
     /// Can be called only if !empty().
     void pop_front() noexcept {
+        --_size;
         if (_front) {
             _front.reset();
         } else {
-            _list.pop_front();
+            retire(_storage->front());
         }
-        --_size;
-        drop_expired_front();
+        trim_storage();
     }
 };
 
