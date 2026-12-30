@@ -41,6 +41,7 @@
 #include <seastar/core/iostream.hh>
 #include <seastar/util/string_utils.hh>
 #include <seastar/util/iostream.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -312,9 +313,18 @@ private:
     http::body_writer_type _body_writer;
     friend class httpd::routes;
     friend struct ::fmt::formatter<reply>;
+
+    friend std::ostream& operator<<(std::ostream& os, reply::status_type st);
 };
 
-std::ostream& operator<<(std::ostream& os, reply::status_type st);
+// Deprecated: operator<< is a hidden friend of reply. This overload only keeps
+// code that names it (as in `seastar::http::operator<<(os, st)`) compiling
+// during the transition; an operator expression prefers the friend.
+template <std::same_as<reply::status_type> Status>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, Status st) {
+    return os << st;
+}
 
 } // namespace http
 

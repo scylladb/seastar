@@ -249,15 +249,16 @@ public:
 template<typename T>
 struct [[nodiscard]] SEASTAR_CORO_AWAIT_ELIDABLE without_preemption_check : public seastar::future<T> {
     explicit without_preemption_check(seastar::future<T>&& f) noexcept : seastar::future<T>(std::move(f)) {}
+
+    /// Wait for a future without a preemption check
+    ///
+    /// \param f a \c future<> wrapped with \c without_preemption_check
+    friend auto operator co_await(without_preemption_check f) noexcept {
+        return awaiter<false, T>(std::move(f));
+    }
 };
 
 } // seastar::internal
-
-
-template<typename T>
-auto operator co_await(future<T>&& f) noexcept {
-    return internal::awaiter<true, T>(std::move(f));
-}
 
 namespace coroutine {
 /// Wrapper for a future which turns off checking for preemption
@@ -306,14 +307,22 @@ public:
 
 }
 
-/// Wait for a future without a preemption check
-///
-/// \param f a \c future<> wrapped with \c without_preemption_check
+// Deprecated: operator co_await is a hidden friend of future and of
+// without_preemption_check. These overloads only keep code that names it
+// (as in `seastar::operator co_await(std::move(f))`) compiling during the
+// transition; a co_await expression prefers the friends.
+
 template<typename T>
-auto operator co_await(internal::without_preemption_check<T> f) noexcept {
-    return internal::awaiter<false, T>(std::move(f));
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+auto operator co_await(future<T>&& f) noexcept {
+    return operator co_await(std::move(f));
 }
 
+template<typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+auto operator co_await(internal::without_preemption_check<T> f) noexcept {
+    return operator co_await(std::move(f));
+}
 
 } // seastar
 

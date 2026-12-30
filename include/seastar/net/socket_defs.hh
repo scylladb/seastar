@@ -28,6 +28,7 @@
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/net/byteorder.hh>
 #include <seastar/net/unix_address.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -96,9 +97,9 @@ public:
     bool operator!=(const socket_address& a) const noexcept {
         return !(*this == a);
     }
-};
 
-std::ostream& operator<<(std::ostream&, const socket_address&);
+    friend std::ostream& operator<<(std::ostream&, const socket_address&);
+};
 
 enum class transport {
     TCP = IPPROTO_TCP,
@@ -126,6 +127,12 @@ struct ipv4_addr {
     bool is_port_unspecified() const noexcept {
         return port == 0;
     }
+
+    friend bool operator==(const ipv4_addr& lhs, const ipv4_addr& rhs) noexcept {
+        return lhs.ip == rhs.ip && lhs.port == rhs.port;
+    }
+
+    friend std::ostream& operator<<(std::ostream&, const ipv4_addr&);
 };
 
 struct ipv6_addr {
@@ -148,14 +155,38 @@ struct ipv6_addr {
     bool is_port_unspecified() const noexcept {
         return port == 0;
     }
+
+    friend std::ostream& operator<<(std::ostream&, const ipv6_addr&);
 };
 
-std::ostream& operator<<(std::ostream&, const ipv4_addr&);
-std::ostream& operator<<(std::ostream&, const ipv6_addr&);
-
-inline bool operator==(const ipv4_addr &lhs, const ipv4_addr& rhs) noexcept {
-    return lhs.ip == rhs.ip && lhs.port == rhs.port;
+// Deprecated: the operators are hidden friends of socket_address, ipv4_addr
+// and ipv6_addr. These overloads only keep code that names them (as in
+// `seastar::operator==(a, b)`) compiling during the transition; an operator
+// expression prefers the friends.
+template <std::same_as<socket_address> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
 }
+
+template <std::same_as<ipv4_addr> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
+
+template <std::same_as<ipv6_addr> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
+
+template <std::same_as<ipv4_addr> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator==(const T& lhs, const T& rhs) noexcept {
+    return lhs == rhs;
+}
+
 }
 
 namespace std {

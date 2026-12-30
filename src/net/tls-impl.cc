@@ -427,9 +427,13 @@ std::ostream& tls::operator<<(std::ostream& os, const subject_alt_name::value_ty
     return os;
 }
 
-std::ostream& tls::operator<<(std::ostream& os, const subject_alt_name& a) {
+namespace tls {
+
+std::ostream& operator<<(std::ostream& os, const subject_alt_name& a) {
     fmt::print(os, "{}", a);
     return os;
+}
+
 }
 
 std::string_view tls::format_as(tls_version v) {

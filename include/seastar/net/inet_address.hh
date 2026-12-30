@@ -31,6 +31,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/internal/fmt.hh>
 #include <seastar/core/sstring.hh>
+#include <concepts>
 
 namespace seastar {
 namespace net {
@@ -120,10 +121,25 @@ public:
 
     bool is_loopback() const noexcept;
     bool is_addr_any() const noexcept;
+
+    friend std::ostream& operator<<(std::ostream&, const inet_address&);
+    friend std::ostream& operator<<(std::ostream&, const inet_address::family&);
 };
 
-std::ostream& operator<<(std::ostream&, const inet_address&);
-std::ostream& operator<<(std::ostream&, const inet_address::family&);
+// Deprecated: operator<< is a hidden friend of inet_address. These overloads
+// only keep code that names them (as in `seastar::net::operator<<(os, a)`)
+// compiling during the transition; an operator expression prefers the friends.
+template <std::same_as<inet_address> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
+
+template <std::same_as<inet_address::family> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& f) {
+    return os << f;
+}
 
 }
 }

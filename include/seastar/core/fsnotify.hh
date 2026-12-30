@@ -26,6 +26,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <concepts>
 
 namespace seastar::experimental {
 
@@ -174,26 +175,54 @@ public:
     operator bool() const {
         return active();
     }
+
+    /// Take the union of two events.
+    friend flags operator|(flags a, flags b) {
+        return flags(std::underlying_type_t<flags>(a) | std::underlying_type_t<flags>(b));
+    }
+
+    /// Take the union of two events, assignment form.
+    friend void operator|=(flags& a, flags b) {
+        a = (a | b);
+    }
+
+    /// Take the intersection of two events.
+    friend flags operator&(flags a, flags b) {
+        return flags(std::underlying_type_t<flags>(a) & std::underlying_type_t<flags>(b));
+    }
+
+    /// Take the intersection of two events, assignment form.
+    friend void operator&=(flags& a, flags b) {
+        a = (a & b);
+    }
 };
 
-/// Take the union of two events.
-inline fsnotifier::flags operator|(fsnotifier::flags a, fsnotifier::flags b) {
-    return fsnotifier::flags(std::underlying_type_t<fsnotifier::flags>(a) | std::underlying_type_t<fsnotifier::flags>(b));
+// Deprecated: the operators are hidden friends of fsnotifier. These overloads
+// only keep code that names them (as in
+// `seastar::experimental::operator|(a, b)`) compiling during the transition;
+// an operator expression prefers the friends.
+template <std::same_as<fsnotifier::flags> Flags>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline Flags operator|(Flags a, Flags b) {
+    return a | b;
 }
 
-/// Take the union of two events, assignment form.
-inline void operator|=(fsnotifier::flags& a, fsnotifier::flags b) {
-    a = (a | b);
+template <std::same_as<fsnotifier::flags> Flags>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline void operator|=(Flags& a, Flags b) {
+    a |= b;
 }
 
-/// Take the intersection of two events.
-inline fsnotifier::flags operator&(fsnotifier::flags a, fsnotifier::flags b) {
-    return fsnotifier::flags(std::underlying_type_t<fsnotifier::flags>(a) & std::underlying_type_t<fsnotifier::flags>(b));
+template <std::same_as<fsnotifier::flags> Flags>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline Flags operator&(Flags a, Flags b) {
+    return a & b;
 }
 
-/// Take the intersection of two events, assignment form.
-inline void operator&=(fsnotifier::flags& a, fsnotifier::flags b) {
-    a = (a & b);
+template <std::same_as<fsnotifier::flags> Flags>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline void operator&=(Flags& a, Flags b) {
+    a &= b;
 }
 
 /// @}

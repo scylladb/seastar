@@ -61,6 +61,32 @@ public:
 
     template <typename F>
     friend lazy_eval<F> value_of(F&& func);
+
+    /// Output operator for a seastar::lazy_eval<Func>
+    /// This would allow printing a seastar::lazy_eval<Func> as if it's a regular
+    /// value.
+    ///
+    /// For example:
+    ///
+    /// `logger.debug("heavy eval result:{}", seastar::value_of([&] { return <heavy evaluation>; }));`
+    ///
+    /// (If a logging level is lower than "debug" the evaluation will not take place.)
+    ///
+    /// \param os ostream to print to
+    /// \param lf a reference to a lazy_eval<Func> to be printed
+    ///
+    /// \return os
+    friend std::ostream& operator<<(std::ostream& os, const lazy_eval& lf) {
+        return os << lf();
+    }
+
+    friend std::ostream& operator<<(std::ostream& os, lazy_eval& lf) {
+        return os << lf();
+    }
+
+    friend std::ostream& operator<<(std::ostream& os, lazy_eval&& lf) {
+        return os << lf();
+    }
 };
 
 
@@ -92,6 +118,14 @@ struct lazy_deref_wrapper {
 
     constexpr lazy_deref_wrapper(const T& p) : p(p) {
     }
+
+    friend std::ostream& operator<<(std::ostream& os, lazy_deref_wrapper ld) {
+        if (ld.p) {
+            return os << *ld.p;
+        }
+
+        return os << "null";
+    }
 };
 
 /// Create a seastar::lazy_deref_wrapper object.
@@ -109,44 +143,34 @@ lazy_deref(const T& p) {
     return lazy_deref_wrapper<T>(p);
 }
 
-/// Output operator for a seastar::lazy_eval<Func>
-/// This would allow printing a seastar::lazy_eval<Func> as if it's a regular
-/// value.
-///
-/// For example:
-///
-/// `logger.debug("heavy eval result:{}", seastar::value_of([&] { return <heavy evaluation>; }));`
-///
-/// (If a logging level is lower than "debug" the evaluation will not take place.)
-///
-/// \tparam Func a functor type
-/// \param os ostream to print to
-/// \param lf a reference to a lazy_eval<Func> to be printed
-///
-/// \return os
+// Deprecated: operator<< is a hidden friend of lazy_eval and
+// lazy_deref_wrapper. These overloads only keep code that names them (as in
+// `seastar::operator<<(os, v)`) compiling during the transition; an operator
+// expression prefers the friends.
 template <typename Func>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 std::ostream& operator<<(std::ostream& os, const lazy_eval<Func>& lf) {
-    return os << lf();
+    return os << lf;
 }
 
 template <typename Func>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 std::ostream& operator<<(std::ostream& os, lazy_eval<Func>& lf) {
-    return os << lf();
+    return os << lf;
 }
 
 template <typename Func>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 std::ostream& operator<<(std::ostream& os, lazy_eval<Func>&& lf) {
-    return os << lf();
+    return os << std::move(lf);
 }
 
 template <typename T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
 std::ostream& operator<<(std::ostream& os, lazy_deref_wrapper<T> ld) {
-    if (ld.p) {
-        return os << *ld.p;
-    }
-
-    return os << "null";
+    return os << ld;
 }
+
 }
 
 template <typename Func>

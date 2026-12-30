@@ -24,6 +24,7 @@
 
 #include <seastar/net/socket_defs.hh>
 #include <seastar/core/byteorder.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -70,11 +71,20 @@ struct ipv4_address {
     static constexpr size_t size() {
         return 4;
     }
+
+    friend std::ostream& operator<<(std::ostream& os, const ipv4_address& a);
 } __attribute__((packed));
 
-inline bool is_unspecified(ipv4_address addr) noexcept { return addr.ip == 0; }
+// Deprecated: operator<< is a hidden friend of ipv4_address. This overload
+// only keeps code that names it (as in `seastar::net::operator<<(os, a)`)
+// compiling during the transition; an operator expression prefers the friend.
+template <std::same_as<ipv4_address> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
 
-std::ostream& operator<<(std::ostream& os, const ipv4_address& a);
+inline bool is_unspecified(ipv4_address addr) noexcept { return addr.ip == 0; }
 
 
 }

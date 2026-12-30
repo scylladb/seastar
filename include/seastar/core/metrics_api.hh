@@ -28,6 +28,7 @@
 
 #include <deque>
 #include <set>
+#include <concepts>
 
 /*!
  * \file metrics_api.hh
@@ -217,16 +218,38 @@ public:
         // Getting the count wrong isn't a correctness issue but will just make internalization worse
         return _labels.use_count() > 1;
     }
+
+    friend bool operator<(const internalized_holder& lhs, const labels_type& rhs) {
+        return lhs.labels() < rhs;
+    }
+    friend bool operator<(const labels_type& lhs, const internalized_holder& rhs) {
+        return lhs < rhs.labels();
+    }
+    friend bool operator<(const internalized_holder& lhs, const internalized_holder& rhs) {
+        return lhs.labels() < rhs.labels();
+    }
 };
 
-inline bool operator<(const internalized_holder& lhs, const labels_type& rhs) {
-    return lhs.labels() < rhs;
+// Deprecated: operator< is a hidden friend of internalized_holder. These
+// overloads only keep code that names them (as in
+// `seastar::metrics::impl::operator<(a, b)`) compiling during the transition;
+// an operator expression prefers the friends.
+template <std::same_as<internalized_holder> Holder>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator<(const Holder& lhs, const labels_type& rhs) {
+    return lhs < rhs;
 }
-inline bool operator<(const labels_type& lhs, const internalized_holder& rhs) {
-    return lhs < rhs.labels();
+
+template <std::same_as<internalized_holder> Holder>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator<(const labels_type& lhs, const Holder& rhs) {
+    return lhs < rhs;
 }
-inline bool operator<(const internalized_holder& lhs, const internalized_holder& rhs) {
-    return lhs.labels() < rhs.labels();
+
+template <std::same_as<internalized_holder> Holder>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator<(const Holder& lhs, const Holder& rhs) {
+    return lhs < rhs;
 }
 
 

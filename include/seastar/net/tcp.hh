@@ -40,6 +40,7 @@
 #include <seastar/net/const.hh>
 #include <seastar/net/packet-util.hh>
 #include <seastar/util/assert.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -186,14 +187,125 @@ struct tcp_option {
     uint16_t _local_mss;
     uint8_t _remote_win_scale = 0;
     uint8_t _local_win_scale = 0;
+
+    friend char*& operator+=(char*& x, option_len len) { x += uint8_t(len); return x; }
+    friend const char*& operator+=(const char*& x, option_len len) { x += uint8_t(len); return x; }
+    friend uint8_t& operator+=(uint8_t& x, option_len len) { x += uint8_t(len); return x; }
 };
-inline char*& operator+=(char*& x, tcp_option::option_len len) { x += uint8_t(len); return x; }
-inline const char*& operator+=(const char*& x, tcp_option::option_len len) { x += uint8_t(len); return x; }
-inline uint8_t& operator+=(uint8_t& x, tcp_option::option_len len) { x += uint8_t(len); return x; }
 
 struct tcp_seq {
     uint32_t raw;
+
+    friend std::ostream& operator<<(std::ostream& os, tcp_seq s) {
+        return os << s.raw;
+    }
+
+    friend tcp_seq& operator+=(tcp_seq& s, int32_t n) { s.raw += n; return s; }
+    friend tcp_seq& operator-=(tcp_seq& s, int32_t n) { s.raw -= n; return s; }
+    friend tcp_seq operator+(tcp_seq s, int32_t n) { return s += n; }
+    friend tcp_seq operator-(tcp_seq s, int32_t n) { return s -= n; }
+    friend int32_t operator-(tcp_seq s, tcp_seq q) { return s.raw - q.raw; }
+    friend bool operator==(tcp_seq s, tcp_seq q)  { return s.raw == q.raw; }
+    friend bool operator!=(tcp_seq s, tcp_seq q) { return !(s == q); }
+    friend bool operator<(tcp_seq s, tcp_seq q) { return s - q < 0; }
+    friend bool operator>(tcp_seq s, tcp_seq q) { return q < s; }
+    friend bool operator<=(tcp_seq s, tcp_seq q) { return !(s > q); }
+    friend bool operator>=(tcp_seq s, tcp_seq q) { return !(s < q); }
 };
+
+// Deprecated: the operators are hidden friends of tcp_option and tcp_seq.
+// These overloads only keep code that names them (as in
+// `seastar::net::operator+(s, n)`) compiling during the transition; an
+// operator expression prefers the friends.
+template <std::same_as<tcp_option::option_len> L>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline char*& operator+=(char*& x, L len) {
+    return x += len;
+}
+
+template <std::same_as<tcp_option::option_len> L>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline const char*& operator+=(const char*& x, L len) {
+    return x += len;
+}
+
+template <std::same_as<tcp_option::option_len> L>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline uint8_t& operator+=(uint8_t& x, L len) {
+    return x += len;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, S s) {
+    return os << s;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline S& operator+=(S& s, int32_t n) {
+    return s += n;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline S& operator-=(S& s, int32_t n) {
+    return s -= n;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline S operator+(S s, int32_t n) {
+    return s + n;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline S operator-(S s, int32_t n) {
+    return s - n;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline int32_t operator-(S s, S q) {
+    return s - q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator==(S s, S q) {
+    return s == q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator!=(S s, S q) {
+    return s != q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator<(S s, S q) {
+    return s < q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator>(S s, S q) {
+    return s > q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator<=(S s, S q) {
+    return s <= q;
+}
+
+template <std::same_as<tcp_seq> S>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline bool operator>=(S s, S q) {
+    return s >= q;
+}
 
 inline tcp_seq ntoh(tcp_seq s) {
     return tcp_seq { ntoh(s.raw) };
@@ -203,23 +315,7 @@ inline tcp_seq hton(tcp_seq s) {
     return tcp_seq { hton(s.raw) };
 }
 
-inline
-std::ostream& operator<<(std::ostream& os, tcp_seq s) {
-    return os << s.raw;
-}
-
 inline tcp_seq make_seq(uint32_t raw) { return tcp_seq{raw}; }
-inline tcp_seq& operator+=(tcp_seq& s, int32_t n) { s.raw += n; return s; }
-inline tcp_seq& operator-=(tcp_seq& s, int32_t n) { s.raw -= n; return s; }
-inline tcp_seq operator+(tcp_seq s, int32_t n) { return s += n; }
-inline tcp_seq operator-(tcp_seq s, int32_t n) { return s -= n; }
-inline int32_t operator-(tcp_seq s, tcp_seq q) { return s.raw - q.raw; }
-inline bool operator==(tcp_seq s, tcp_seq q)  { return s.raw == q.raw; }
-inline bool operator!=(tcp_seq s, tcp_seq q) { return !(s == q); }
-inline bool operator<(tcp_seq s, tcp_seq q) { return s - q < 0; }
-inline bool operator>(tcp_seq s, tcp_seq q) { return q < s; }
-inline bool operator<=(tcp_seq s, tcp_seq q) { return !(s > q); }
-inline bool operator>=(tcp_seq s, tcp_seq q) { return !(s < q); }
 
 struct tcp_hdr {
     static constexpr size_t len = 20;

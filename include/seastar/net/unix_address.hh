@@ -22,6 +22,7 @@
 
 #include <iosfwd>
 #include <string>
+#include <concepts>
 
 namespace seastar {
 /*!
@@ -65,7 +66,17 @@ struct unix_domain_addr {
     bool operator!=(const unix_domain_addr& a) const {
         return !(*this == a);
     }
+
+    friend std::ostream& operator<<(std::ostream&, const unix_domain_addr&);
 };
 
-std::ostream& operator<<(std::ostream&, const unix_domain_addr&);
+// Deprecated: operator<< is a hidden friend of unix_domain_addr. This overload
+// only keeps code that names it (as in `seastar::operator<<(os, a)`) compiling
+// during the transition; an operator expression prefers the friend.
+template <std::same_as<unix_domain_addr> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
+
 } // namespace seastar

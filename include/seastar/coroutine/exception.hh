@@ -22,6 +22,7 @@
 #pragma once
 
 #include <seastar/core/future.hh>
+#include <concepts>
 #include <coroutine>
 #include <exception>
 
@@ -74,6 +75,11 @@ namespace coroutine {
 struct exception {
     std::exception_ptr eptr;
     explicit exception(std::exception_ptr eptr) noexcept : eptr(std::move(eptr)) {}
+
+    /// Propagates the wrapped exception from the awaiting coroutine.
+    friend auto operator co_await(exception ex) noexcept {
+        return internal::exception_awaiter(std::move(ex.eptr));
+    }
 };
 
 /// Allows propagating an exception from a coroutine directly rather than
@@ -126,8 +132,14 @@ exception return_exception(T&& t) noexcept {
 /// callers to return_exception_ptr() instead.
 exception return_exception(std::exception_ptr) = delete;
 
-inline auto operator co_await(exception ex) noexcept {
-    return internal::exception_awaiter(std::move(ex.eptr));
+// Deprecated: operator co_await is a hidden friend of exception. This
+// overload only keeps code that names it (as in
+// `seastar::coroutine::operator co_await(ex)`) compiling during the
+// transition; a co_await expression prefers the friend.
+template <std::same_as<exception> Exception>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+auto operator co_await(Exception ex) noexcept {
+    return operator co_await(std::move(ex));
 }
 
 } // coroutine

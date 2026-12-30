@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <seastar/net/byteorder.hh>
 #include <seastar/util/assert.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -70,9 +71,18 @@ struct ethernet_address {
     static constexpr size_t size() noexcept {
         return 6;
     }
+
+    friend std::ostream& operator<<(std::ostream& os, ethernet_address ea);
 } __attribute__((packed));
 
-std::ostream& operator<<(std::ostream& os, ethernet_address ea);
+// Deprecated: operator<< is a hidden friend of ethernet_address. This overload
+// only keeps code that names it (as in `seastar::net::operator<<(os, a)`)
+// compiling during the transition; an operator expression prefers the friend.
+template <std::same_as<ethernet_address> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, T ea) {
+    return os << ea;
+}
 
 struct ethernet {
     using address = ethernet_address;

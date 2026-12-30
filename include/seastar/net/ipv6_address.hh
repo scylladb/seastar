@@ -26,6 +26,7 @@
 #include <seastar/core/byteorder.hh>
 
 #include <array>
+#include <concepts>
 
 namespace seastar {
 
@@ -72,9 +73,18 @@ struct ipv6_address {
     static constexpr size_t size() {
         return sizeof(ipv6_bytes);
     }
+
+    friend std::ostream& operator<<(std::ostream&, const ipv6_address&);
 } __attribute__((packed));
 
-std::ostream& operator<<(std::ostream&, const ipv6_address&);
+// Deprecated: operator<< is a hidden friend of ipv6_address. This overload
+// only keeps code that names it (as in `seastar::net::operator<<(os, a)`)
+// compiling during the transition; an operator expression prefers the friend.
+template <std::same_as<ipv6_address> T>
+[[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+inline std::ostream& operator<<(std::ostream& os, const T& a) {
+    return os << a;
+}
 
 }
 

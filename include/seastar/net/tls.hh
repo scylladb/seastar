@@ -34,6 +34,7 @@
 #include <seastar/net/socket_defs.hh>
 #include <seastar/net/inet_address.hh>
 #include <seastar/net/api.hh>
+#include <concepts>
 
 namespace seastar {
 
@@ -565,7 +566,19 @@ namespace tls {
         >;
         subject_alt_name_type type;
         value_type value;
+
+        friend std::ostream& operator<<(std::ostream&, const subject_alt_name&);
     };
+
+    // Deprecated: operator<< is a hidden friend of subject_alt_name. This
+    // overload only keeps code that names it (as in
+    // `seastar::tls::operator<<(os, a)`) compiling during the transition; an
+    // operator expression prefers the friend.
+    template <std::same_as<subject_alt_name> T>
+    [[deprecated("hidden friend: use the operator in an expression instead of naming it")]]
+    inline std::ostream& operator<<(std::ostream& os, const T& a) {
+        return os << a;
+    }
 
     /**
      * Returns the alt name entries of matching types, or all entries if 'types' is empty
@@ -639,7 +652,6 @@ namespace tls {
     future<sstring> get_protocol_version(connected_socket& socket);
 
     std::ostream& operator<<(std::ostream&, const subject_alt_name::value_type&);
-    std::ostream& operator<<(std::ostream&, const subject_alt_name&);
 
     /**
      * Alt name to string.
