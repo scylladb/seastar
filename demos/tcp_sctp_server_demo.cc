@@ -21,11 +21,14 @@
 
 #include <seastar/core/reactor.hh>
 #include <seastar/core/app-template.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/temporary_buffer.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/print.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/util/closeable.hh>
+#include <memory>
 #include <vector>
 #include <iostream>
 #include "../apps/lib/stop_signal.hh"
@@ -82,9 +85,9 @@ public:
         return listeners[which].accept().then([this, &listeners] (accept_result ar) mutable {
             connected_socket fd = std::move(ar.connection);
             socket_address addr = std::move(ar.remote_address);
-            auto conn = new connection(*this, std::move(fd), addr);
-            (void)conn->process().then_wrapped([conn] (auto&& f) {
-                delete conn;
+            auto conn = std::make_unique<connection>(*this, std::move(fd), addr);
+            auto done = conn->process();
+            (void)done.then_wrapped([conn = std::move(conn)] (auto&& f) {
                 try {
                     f.get();
                 } catch (std::exception& ex) {
@@ -120,7 +123,9 @@ public:
             , _read_buf(_fd.input())
             , _write_buf(_fd.output()) {}
         future<> process() {
-             return read();
+             return read().finally([this] {
+                 return when_all(_write_buf.close(), _read_buf.close());
+             });
         }
         future<> read() {
             if (_read_buf.eof()) {
@@ -157,29 +162,30 @@ public:
             });
         }
         future<> do_write(int end) {
-            if (end == 0) {
-                return make_ready_future<>();
-            }
-            return _write_buf.write(str_txbuf).then([this] {
-                return _write_buf.flush();
-            }).then([this, end] {
-                return do_write(end - 1);
+            return repeat([this, end] () mutable {
+                if (end == 0) {
+                    return make_ready_future<stop_iteration>(stop_iteration::yes);
+                }
+                end--;
+                return _write_buf.write(str_txbuf).then([this] {
+                    return _write_buf.flush();
+                }).then([] {
+                    return stop_iteration::no;
+                });
             });
         }
         future<> tx_test() {
-            return do_write(tx_msg_nr).then([this] {
-                return _write_buf.close();
-            }).then([] {
-                return make_ready_future<>();
-            });
+            return do_write(tx_msg_nr);
         }
         future<> do_read() {
-            return _read_buf.read_exactly(rx_msg_size).then([this] (temporary_buffer<char> buf) {
-                if (buf.size() == 0) {
-                    return make_ready_future();
-                } else {
-                    return do_read();
-                }
+            return repeat([this] {
+                return _read_buf.read_exactly(rx_msg_size).then([] (temporary_buffer<char> buf) {
+                    if (buf.size() == 0) {
+                        return stop_iteration::yes;
+                    } else {
+                        return stop_iteration::no;
+                    }
+                });
             });
         }
         future<> rx_test() {
