@@ -787,8 +787,7 @@ public:
 
     future<size_t> issue_request(io_intent* intent) override {
         auto pos = this->get_pos();
-        std::vector<iovec> iovs = _iovecs;
-        auto f = _file.dma_write(pos, std::move(iovs), intent);
+        auto f = _file.dma_write(pos, _iovecs, intent);
         return on_io_completed(pos, std::move(f));
     }
 };
@@ -805,8 +804,7 @@ public:
 
     future<size_t> issue_request(io_intent* intent) override {
         auto pos = this->get_pos();
-        std::vector<iovec> iovs = _iovecs;
-        auto f = _file.dma_read(pos, std::move(iovs), intent);
+        auto f = _file.dma_read(pos, _iovecs, intent);
         return on_io_completed(pos, std::move(f));
     }
 };

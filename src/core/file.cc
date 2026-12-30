@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <limits.h>
 #include <seastar/util/assert.hh>
 
 #define __user /* empty */  // for xfs includes, below
@@ -601,12 +602,14 @@ posix_file_impl::do_write_dma(uint64_t pos, const void* buffer, size_t len, io_i
     return _io_queue.submit_io_write(len, std::move(req), intent);
 }
 
+#if SEASTAR_API_LEVEL < 11
 future<size_t>
 posix_file_impl::do_write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
-    auto len = internal::sanitize_iovecs(iov, _disk_write_dma_alignment);
-    auto req = internal::io_request::make_writev(_fd, pos, iov, _nowait_works == nowait_mode::yes);
-    return _io_queue.submit_io_write(len, std::move(req), intent, std::move(iov));
+    internal::sanitize_iovecs(iov, _disk_write_dma_alignment);
+    // The request points into iov, so it lives until the request resolves
+    return do_write_dma(pos, std::span<iovec>(iov), intent).finally([iov = std::move(iov)] {});
 }
+#endif
 
 future<size_t>
 posix_file_impl::do_read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept {
@@ -614,11 +617,48 @@ posix_file_impl::do_read_dma(uint64_t pos, void* buffer, size_t len, io_intent* 
     return _io_queue.submit_io_read(len, std::move(req), intent);
 }
 
+#if SEASTAR_API_LEVEL < 11
 future<size_t>
 posix_file_impl::do_read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
-    auto len = internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
+    internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
+    // The request points into iov, so it lives until the request resolves
+    return do_read_dma(pos, std::span<iovec>(iov), intent).finally([iov = std::move(iov)] {});
+}
+#endif
+
+// A vectored request must respect the kernel's limit on the number of
+// entries and, like a plain-buffer one, add up to an aligned length.  The
+// vector overloads trim the vector to fit; a span belongs to the caller, so
+// it is checked instead
+static std::optional<size_t> checked_iovec_len(std::span<const iovec> iov, size_t alignment) noexcept {
+    if (iov.size() > IOV_MAX) {
+        return std::nullopt;
+    }
+    auto len = internal::iovec_len(iov);
+    if (len & (alignment - 1)) {
+        return std::nullopt;
+    }
+    return len;
+}
+
+future<size_t>
+posix_file_impl::do_write_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept {
+    auto len = checked_iovec_len(iov, _disk_write_dma_alignment);
+    if (!len) {
+        return make_exception_future<size_t>(std::system_error(EINVAL, std::system_category(), "vectored write: too many iovecs or unaligned total length"));
+    }
+    auto req = internal::io_request::make_writev(_fd, pos, iov, _nowait_works == nowait_mode::yes);
+    return _io_queue.submit_io_write(*len, std::move(req), intent);
+}
+
+future<size_t>
+posix_file_impl::do_read_dma(uint64_t pos, std::span<iovec> iov, io_intent* intent) noexcept {
+    auto len = checked_iovec_len(iov, _disk_read_dma_alignment);
+    if (!len) {
+        return make_exception_future<size_t>(std::system_error(EINVAL, std::system_category(), "vectored read: too many iovecs or unaligned total length"));
+    }
     auto req = internal::io_request::make_readv(_fd, pos, iov, _nowait_works == nowait_mode::yes || _nowait_works == nowait_mode::read_only);
-    return _io_queue.submit_io_read(len, std::move(req), intent, std::move(iov));
+    return _io_queue.submit_io_read(*len, std::move(req), intent);
 }
 
 future<size_t>
@@ -627,7 +667,7 @@ posix_file_real_impl::write_dma(uint64_t pos, const void* buffer, size_t len, io
 }
 
 future<size_t>
-posix_file_real_impl::write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+posix_file_real_impl::write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     return posix_file_impl::do_write_dma(pos, std::move(iov), intent);
 }
 
@@ -637,7 +677,7 @@ posix_file_real_impl::read_dma(uint64_t pos, void* buffer, size_t len, io_intent
 }
 
 future<size_t>
-posix_file_real_impl::read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+posix_file_real_impl::read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     return posix_file_impl::do_read_dma(pos, std::move(iov), intent);
 }
 
@@ -802,7 +842,7 @@ blockdev_file_impl::write_dma(uint64_t pos, const void* buffer, size_t len, io_i
 }
 
 future<size_t>
-blockdev_file_impl::write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+blockdev_file_impl::write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     return posix_file_impl::do_write_dma(pos, std::move(iov), intent);
 }
 
@@ -812,7 +852,7 @@ blockdev_file_impl::read_dma(uint64_t pos, void* buffer, size_t len, io_intent* 
 }
 
 future<size_t>
-blockdev_file_impl::read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+blockdev_file_impl::read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     return posix_file_impl::do_read_dma(pos, std::move(iov), intent);
 }
 
@@ -994,7 +1034,7 @@ append_challenged_posix_file_impl::read_dma(uint64_t pos, void* buffer, size_t l
 }
 
 future<size_t>
-append_challenged_posix_file_impl::read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+append_challenged_posix_file_impl::read_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     if (pos >= _logical_size) {
         // yield() avoids tail recursion
         return yield().then([] {
@@ -1007,16 +1047,35 @@ append_challenged_posix_file_impl::read_dma(uint64_t pos, std::vector<iovec> iov
     while (i != iov.end() && pos + len + i->iov_len <= aligned_logical_size) {
         len += i++->iov_len;
     }
+    // Entries beyond the aligned-up logical size are dropped and the one
+    // straddling it, if any, is shortened.  A span is the caller's, so the
+    // shortened entry goes into a private copy kept until the read resolves
+    std::vector<iovec> trimmed;
     if (i != iov.end()) {
         auto last_len = aligned_logical_size - pos - len;
+#if SEASTAR_API_LEVEL >= 11
+        if (last_len) {
+            try {
+                trimmed.assign(iov.begin(), i + 1);
+            } catch (...) {
+                return current_exception_as_future<size_t>();
+            }
+            trimmed.back().iov_len = last_len;
+            len += last_len;
+            iov = trimmed;
+        } else {
+            iov = iov.first(i - iov.begin());
+        }
+#else
         if (last_len) {
             i++->iov_len = last_len;
             len += last_len;
         }
         iov.erase(i, iov.end());
+#endif
     }
     internal::intent_reference iref(intent);
-    return enqueue<size_t>(
+    auto f = enqueue<size_t>(
         opcode::read,
         pos,
         len,
@@ -1024,6 +1083,10 @@ append_challenged_posix_file_impl::read_dma(uint64_t pos, std::vector<iovec> iov
             return posix_file_impl::do_read_dma(pos, std::move(iov), iref.retrieve());
         }
     );
+    if (!trimmed.empty()) {
+        f = f.finally([trimmed = std::move(trimmed)] {});
+    }
+    return f;
 }
 
 future<size_t>
@@ -1043,7 +1106,7 @@ append_challenged_posix_file_impl::write_dma(uint64_t pos, const void* buffer, s
 }
 
 future<size_t>
-append_challenged_posix_file_impl::write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+append_challenged_posix_file_impl::write_dma(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
     auto len = internal::iovec_len(iov);
     internal::intent_reference iref(intent);
     return enqueue<size_t>(
@@ -1588,7 +1651,7 @@ future<> file::flush() noexcept {
   }
 }
 
-future<size_t> file::dma_write_impl(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+future<size_t> file::dma_write_impl(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
   try {
     return _file_impl->write_dma(pos, std::move(iov), intent);
   } catch (...) {
@@ -1605,7 +1668,7 @@ file::dma_write_impl(uint64_t pos, const uint8_t* buffer, size_t len, io_intent*
   }
 }
 
-future<size_t> file::dma_read_impl(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept {
+future<size_t> file::dma_read_impl(uint64_t pos, dma_iovecs iov, io_intent* intent) noexcept {
   try {
     return _file_impl->read_dma(pos, std::move(iov), intent);
   } catch (...) {

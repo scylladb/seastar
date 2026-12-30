@@ -120,9 +120,17 @@ public:
     // ! no override for generator list_directory, so that fallback is used
 
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* i) override { return get_file_impl(_lower)->write_dma(pos, buffer, len, i); }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> write_dma(uint64_t pos, std::span<iovec> iov, io_intent* i) override { return get_file_impl(_lower)->write_dma(pos, iov, i); }
+#else
     virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* i) override { return get_file_impl(_lower)->write_dma(pos, std::move(iov), i); }
+#endif
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* i) override { return get_file_impl(_lower)->read_dma(pos, buffer, len, i); }
+#if SEASTAR_API_LEVEL >= 11
+    virtual future<size_t> read_dma(uint64_t pos, std::span<iovec> iov, io_intent* i) override { return get_file_impl(_lower)->read_dma(pos, iov, i); }
+#else
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* i) override { return get_file_impl(_lower)->read_dma(pos, std::move(iov), i); }
+#endif
     virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* i) override { return get_file_impl(_lower)->dma_read_bulk(offset, range_size, i); }
 };
 
