@@ -221,6 +221,10 @@ protected:
         // plugged.  Serves as the denominator for proportional
         // redistribution.
         uint32_t active_children_demand = 0;
+        // Tokens one unit of demand buys this poll: a unit of the class's
+        // own demand for a leaf, of its children's demand for an interior
+        // node.  Zero if unknown.  See set_exchange_rate()
+        double tokens_per_unit = 0;
 
         explicit stream_state(capacity_t burst_limit) noexcept : pouch(burst_limit) {}
     };
@@ -316,6 +320,22 @@ public:
     virtual void child_demand_changed(priority_entity& child, unsigned si, uint32_t old_demand) noexcept = 0;
     virtual void plug() noexcept = 0;
     virtual void unplug() noexcept = 0;
+
+    // Learn how many tokens a unit of this entity's demand buys, and work
+    // out what that makes a unit of its children's demand worth.  An entity
+    // that asks for less than its children do together, i.e. a group whose
+    // own shares cap its demand, splits what it gets over more units than
+    // it asked for, so theirs are worth proportionally less.
+    void set_exchange_rate(unsigned si, double tokens_per_unit) noexcept {
+        auto& st = _streams[si];
+        if (st.active_children_demand > 0) {
+            tokens_per_unit *= double(demand(si)) / st.active_children_demand;
+        }
+        st.tokens_per_unit = tokens_per_unit;
+        for (auto* child : _children) {
+            child->set_exchange_rate(si, tokens_per_unit);
+        }
+    }
 
     // Drain token pouches and distribute proportionally to active+plugged
     // children.  Recursively calls redistribute() on children that have
@@ -692,12 +712,13 @@ public:
     }
 
     // Ask for as many units of demand as buy the backlog on the stream,
-    // what's queued minus what's already in the pouch, at the given rate
-    // of tokens per unit for this poll, but at least one and never more
+    // what's queued minus what's already in the pouch, at the rate of
+    // tokens per unit set for this poll, but at least one and never more
     // than the configured shares. An unknown rate means nobody competes
     // for the disk, so just ask for the full share.
-    void update_demand(unsigned si, double tokens_per_unit) noexcept {
+    void update_demand(unsigned si) noexcept {
         auto& cs = _class_streams[si];
+        auto tokens_per_unit = _streams[si].tokens_per_unit;
         uint32_t want = _shares;
         if (tokens_per_unit > 0) {
             auto have = _streams[si].pouch.available();
@@ -827,9 +848,6 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
     boost::container::static_vector<io_throttler::consumer, 2> _consumers;
     // The demand each consumer was last told, see publish()
     boost::container::static_vector<capacity_t, 2> _published;
-    // Tokens one unit of demand buys on each stream this poll, see
-    // update_exchange_rate()
-    boost::container::static_vector<double, 2> _tokens_per_unit;
     io_queue::clock_type::time_point _last_poll;
 
     dispatch_root(boost::container::static_vector<stream, 2>& streams)
@@ -839,7 +857,6 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
         for (auto& st : streams) {
             _consumers.emplace_back(st.publisher, capacity_t(0));
             _published.emplace_back(0);
-            _tokens_per_unit.emplace_back(0);
         }
     }
 
@@ -847,17 +864,26 @@ struct io_queue::dispatch_root final : public io_queue::priority_entity {
     // demand units, so they need to know what a unit is worth this poll:
     // what the disk generates over the poll interval divided by the demand
     // of everybody, this shard included, as the bucket knew it last.
+    // After a long interval that is more than the root's pouch can hold,
+    // the rest is lost, so a unit is never worth more than its part of a
+    // full pouch. Overestimating it makes the classes ask for too little,
+    // and those with many shares lose the most.
     void update_exchange_rate(io_queue::clock_type::time_point now, boost::container::static_vector<stream, 2>& streams) noexcept {
         for (unsigned si = 0; si < streams.size(); si++) {
             auto& tb = streams[si].out.token_bucket();
             auto generated = tb.accumulated_in(now - _last_poll);
             auto total = tb.total_demand();
-            _tokens_per_unit[si] = total > 0 ? double(generated) / total : 0;
+            auto shard_demand = _streams[si].active_children_demand;
+            double tokens_per_unit = total > 0 ? double(generated) / total : 0;
+            if (shard_demand > 0) {
+                tokens_per_unit = std::min(tokens_per_unit, double(tb.limit()) / shard_demand);
+            }
+            for (auto* child : _children) {
+                child->set_exchange_rate(si, tokens_per_unit);
+            }
         }
         _last_poll = now;
     }
-
-    double tokens_per_unit(unsigned si) const noexcept { return _tokens_per_unit[si]; }
 
     // The shard's demand on a stream, as published to the global bucket,
     // is the sum of its active classes' demand on that stream. It moves
@@ -1659,7 +1685,7 @@ void io_queue::poll_io_queue() {
     for (auto& pc : _priority_classes) {
         if (pc && pc->is_dispatchable()) {
             for (unsigned si = 0; si < _streams.size(); si++) {
-                pc->update_demand(si, _root->tokens_per_unit(si));
+                pc->update_demand(si);
             }
         }
     }
