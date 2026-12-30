@@ -44,6 +44,8 @@
 
 namespace seastar {
 
+class abort_source;
+
 namespace http {
 
 class connection;
@@ -90,6 +92,23 @@ struct request {
     /// owned by a "connection" object, which is held alive while processing
     /// a request.
     const std::vector<tls::subject_alt_name>* tls_san = nullptr;
+    /// Aborted when the client closes or resets the connection of this request.
+    /// A client that shuts down only its sending side while it waits for the reply
+    /// also aborts it, because the server cannot tell the two cases apart.
+    ///
+    /// The server's own shutdowns (stop() and a listener drain) do not abort it.
+    /// After such a shutdown, the server cannot see that the client went away.
+    ///
+    /// All requests of one connection share it, so it can be aborted before the
+    /// handler starts. Do not abort it from a handler. Use it only on the shard of
+    /// the connection. Its subscribers run in the default scheduling group.
+    ///
+    /// Null when http_server::set_client_gone_detection() was off when the
+    /// server accepted the connection, and for a request that did not come
+    /// from an http_server connection. Points into an
+    /// object owned by a "connection" object, which is held alive while processing
+    /// a request.
+    abort_source* client_gone = nullptr;
     http::body_writer_type body_writer; // for client
 
     using query_parameters_type = std::unordered_map<sstring, std::vector<sstring>, seastar::internal::string_view_hash, std::equal_to<>>;
