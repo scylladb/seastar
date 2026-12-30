@@ -60,7 +60,7 @@ crlf = '\r\n';
 sp = ' ';
 u32 = digit+ >{ _u32 = 0; } ${ _u32 *= 10; _u32 += fc - '0'; };
 u64 = digit+ >{ _u64 = 0; } ${ _u64 *= 10; _u64 += fc - '0'; };
-key = [^ ]+ >mark %{ _key = memcache::item_key(str()); };
+key = [^ \r\n]+ >mark %{ _key = memcache::item_key(str()); };
 flags = digit+ >mark %{ _flags_str = str(); };
 expiration = u32 %{ _expiration = _u32; };
 size = u32 >mark %{ _size = _u32; _size_str = str(); };

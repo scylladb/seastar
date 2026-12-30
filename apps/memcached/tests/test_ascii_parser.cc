@@ -22,6 +22,7 @@
 #include <iostream>
 #include <limits>
 #include <seastar/testing/test_case.hh>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/util/memory-data-source.hh>
 #include "ascii.hh"
@@ -328,5 +329,55 @@ SEASTAR_TEST_CASE(test_multiple_requests_in_one_stream) {
                 BOOST_REQUIRE(p->_blob == "data2+");
             });
         });
+    });
+}
+
+// Commands that end with a key must stop at their line ending and leave
+// the next command, which is already in the buffer, for the next round
+SEASTAR_TEST_CASE(test_multiple_key_terminated_requests_in_one_stream) {
+    return for_each_fragment_size([] (auto make_packet) -> future<> {
+        auto is = util::as_input_stream(make_packet({
+            "get key1\r\n"
+            "get key2 key3\r\n"
+            "gets key4\r\n"
+            "delete key5\r\n"
+            "delete key6\r\n"
+            "get key7\r\n"
+        }));
+        parser_type p;
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_get);
+        BOOST_REQUIRE_EQUAL(as_strings(p._keys), std::vector<sstring>({"key1"}));
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_get);
+        BOOST_REQUIRE_EQUAL(as_strings(p._keys), std::vector<sstring>({"key2", "key3"}));
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_gets);
+        BOOST_REQUIRE_EQUAL(as_strings(p._keys), std::vector<sstring>({"key4"}));
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_delete);
+        BOOST_REQUIRE(p._key.key() == "key5");
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_delete);
+        BOOST_REQUIRE(p._key.key() == "key6");
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::cmd_get);
+        BOOST_REQUIRE_EQUAL(as_strings(p._keys), std::vector<sstring>({"key7"}));
+
+        p.init();
+        co_await is.consume(p);
+        BOOST_REQUIRE(p._state == parser_type::state::eof);
     });
 }
