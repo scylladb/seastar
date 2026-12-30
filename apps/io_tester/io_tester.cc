@@ -63,6 +63,8 @@
 #include <iomanip>
 #include <random>
 #include <yaml-cpp/yaml.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
 
 using namespace seastar;
 using namespace std::chrono_literals;
@@ -1285,8 +1287,9 @@ int main(int ac, char** av) {
             }
 
             if (*st_type == directory_entry_type::directory) {
-                auto fs = file_system_at(storage).get();
-                if (fs != fs_type::xfs) {
+                struct statfs st;
+                throw_system_error_on(::statfs(storage.c_str(), &st) == -1, "statfs");
+                if (st.f_type != XFS_SUPER_MAGIC) {
                     std::cout << "WARNING!!! This is a performance test. " << storage << " is not on XFS" << std::endl;
                 }
             }

@@ -569,6 +569,7 @@ public:
     future<bool> file_exists(std::string_view pathname) noexcept {
         return file_accessible(pathname, access_flags::exists);
     }
+    [[deprecated("Seastar does not detect filesystem types for applications")]]
     future<fs_type> file_system_at(std::string_view pathname) noexcept;
     future<std::filesystem::space_info> file_system_space(std::string_view pathname) noexcept;
     future<struct statvfs> statvfs(std::string_view pathname) noexcept;

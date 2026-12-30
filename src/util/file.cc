@@ -106,9 +106,11 @@ future<> rename_file(std::string_view old_pathname, std::string_view new_pathnam
     return engine().rename_file(old_pathname, new_pathname, flags);
 }
 
+SEASTAR_INTERNAL_BEGIN_IGNORE_DEPRECATIONS
 future<fs_type> file_system_at(std::string_view name) noexcept {
     return engine().file_system_at(name);
 }
+SEASTAR_INTERNAL_END_IGNORE_DEPRECATIONS
 
 future<uint64_t> fs_avail(std::string_view name) noexcept {
     return engine().statvfs(name).then([] (struct statvfs st) {
