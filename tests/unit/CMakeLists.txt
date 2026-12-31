@@ -713,7 +713,7 @@ function(seastar_add_certgen name)
 endfunction()
 
 function(seastar_sign_cert name)
-  # create and sign a cert with specified CN and optional CA
+  # create and sign a cert with specified CN (empty subject if omitted) and optional CA
   cmake_parse_arguments(CERT
     ""
     "CA;SERIAL_NUM;COMMON_NAME"
@@ -722,7 +722,11 @@ function(seastar_sign_cert name)
   set(cert ${name}.crt)
   set(privkey ${name}.key)
   set(extension "subjectAltName = IP:127.0.0.1")
-  set(subj "/C=GB/ST=London/L=London/O=Redpanda Data/OU=Core/CN=${CERT_COMMON_NAME}")
+  if(DEFINED CERT_COMMON_NAME)
+    set(subj "/C=GB/ST=London/L=London/O=Redpanda Data/OU=Core/CN=${CERT_COMMON_NAME}")
+  else()
+    set(subj "/")
+  endif()
 
   add_custom_command(OUTPUT ${privkey}
     COMMAND ${OPENSSL} ecparam
@@ -822,6 +826,11 @@ function(seastar_gen_mtls_certs)
     SERIAL_NUM 6
     COMMON_NAME "nul-dns"
     SANS "DER:3003820100")
+  # identity only in the SAN, which must then be critical (RFC 5280, 4.1.2.6)
+  seastar_sign_cert("mtls_client_empty_subject"
+    CA ${cert_ca}
+    SERIAL_NUM 7
+    SANS "critical" "URI:spiffe://example.com/client")
 
   add_custom_target(mtls_certs
     DEPENDS
@@ -831,6 +840,7 @@ function(seastar_gen_mtls_certs)
       "${CMAKE_CURRENT_BINARY_DIR}/mtls_client_san.crt"
       "${CMAKE_CURRENT_BINARY_DIR}/oversized_ip_san.crt"
       "${CMAKE_CURRENT_BINARY_DIR}/nul_dns_san.crt"
+      "${CMAKE_CURRENT_BINARY_DIR}/mtls_client_empty_subject.crt"
   )
 endfunction()
 
