@@ -1530,7 +1530,6 @@ protected:
     ::io_uring _uring;
 private:
     bool _did_work_while_getting_sqe = false;
-    bool _has_pending_submissions = false;
     file_desc _hrtimer_timerfd;
     // Declared before the AIO contexts, to destroy them after their destructors run.
     aio_context_destroyer _aio_context_destroyer;
@@ -1580,7 +1579,6 @@ private:
             ::io_uring_prep_poll_add(sqe, fd().get(), POLLIN);
             ::io_uring_sqe_set_data(sqe, static_cast<kernel_completion*>(this));
             _armed = true;
-            be._has_pending_submissions = true;
         }
     };
 
@@ -1749,24 +1747,95 @@ protected:
         }
     };
 
-    bool do_flush_submission_ring() {
-        if (_has_pending_submissions) {
-            _did_work_while_getting_sqe = false;
-            io_uring_submit(&_uring);
-            _has_pending_submissions = io_uring_sq_ready(&_uring) > 0;
-            return true;
-        } else {
-            return std::exchange(_did_work_while_getting_sqe, false);
+    // Decides when get_sqe() should retry a failed submit, and aborts if it
+    // stops making progress.
+    class submit_retry_state {
+    public:
+        using clock = std::chrono::steady_clock;
+    private:
+        static constexpr auto retry_delay = 100us;
+        static constexpr auto stall_timeout = 1s;
+
+        int _error = 0;
+        bool _reaped = false;
+        clock::time_point _retry_at;
+        std::optional<clock::time_point> _deadline;
+
+        [[noreturn]] void fail(const char* reason) const {
+            seastar_logger.error("io_uring_submit {}: {}. Aborting.", reason, std::system_category().message(_error));
+            abort();
         }
+    public:
+        // Checks the deadline, since on_submit() isn't called in every round
+        bool should_submit(clock::time_point now, bool cq_overflow) const {
+            if (_deadline && now >= *_deadline) {
+                fail("made no progress");
+            }
+            switch (_error) {
+            case EAGAIN:
+                return now >= _retry_at;
+            case EBUSY:
+                // Wait until there are completions to flush, or room for them
+                return cq_overflow || _reaped;
+            case 0:
+            case EINTR:
+                return true;
+            default:
+                fail("failed");
+            }
+        }
+
+        void on_submit(clock::time_point now, int res) {
+            if (res >= 0) {
+                _error = 0;
+                _deadline.reset();
+                return;
+            }
+            _error = -res;
+            switch (_error) {
+            case EINTR:
+                break;
+            case EAGAIN:
+                _retry_at = now + retry_delay;
+                [[fallthrough]];
+            case EBUSY:
+                if (!_deadline) {
+                    _deadline = now + stall_timeout;
+                }
+                break;
+            default:
+                fail("failed");
+            }
+        }
+
+        void on_reap(clock::time_point now, bool reaped) {
+            _reaped = reaped;
+            if (reaped && _deadline) {
+                _deadline = now + stall_timeout;
+            }
+        }
+    };
+
+    // Same as io_uring_cq_has_overflow(), which needs liburing 2.3
+    bool cq_has_overflow() const {
+        return IO_URING_READ_ONCE(*_uring.sq.kflags) & IORING_SQ_CQ_OVERFLOW;
     }
 
     ::io_uring_sqe* get_sqe() {
-        ::io_uring_sqe* sqe;
-        while (__builtin_expect((sqe = try_get_sqe()) == nullptr, false)) {
-            do_flush_submission_ring();
-            do_process_kernel_completions_step();
-            _did_work_while_getting_sqe = true;
+        ::io_uring_sqe* sqe = try_get_sqe();
+        if (__builtin_expect(sqe != nullptr, true)) {
+            return sqe;
         }
+        submit_retry_state retry;
+        do {
+            if (retry.should_submit(submit_retry_state::clock::now(), cq_has_overflow())) {
+                auto res = ::io_uring_submit(&_uring);
+                retry.on_submit(submit_retry_state::clock::now(), res);
+            }
+            auto reaped = do_process_kernel_completions_step();
+            retry.on_reap(submit_retry_state::clock::now(), reaped);
+            _did_work_while_getting_sqe = true;
+        } while ((sqe = try_get_sqe()) == nullptr);
         return sqe;
     }
 
@@ -1777,13 +1846,11 @@ protected:
         auto* desc = ufd->get_desc(events);
         desc->reset();
         ::io_uring_sqe_set_data(sqe, static_cast<kernel_completion*>(desc));
-        _has_pending_submissions = true;
         return desc->get_future();
     }
 
     void submit_io_request(const internal::io_request& req, io_completion* completion) {
         prepare_sqe(get_sqe(), req, completion);
-        _has_pending_submissions = true;
     }
 
     // Returns true if any work was done
