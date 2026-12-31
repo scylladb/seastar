@@ -36,6 +36,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <barrier>
+#include <latch>
 #include <memory>
 
 #include <grp.h>
@@ -4237,8 +4238,15 @@ void smp::pin(unsigned cpu_id) {
 }
 
 void smp::arrive_at_event_loop_end() {
-    if (_all_event_loops_done) {
-        _all_event_loops_done->arrive_and_wait();
+    if (!_all_event_loops_done) {
+        return;
+    }
+    if (this_shard_id() != 0) {
+        _other_event_loops_done->count_down();
+        _all_event_loops_done->wait();
+    } else {
+        _other_event_loops_done->wait();
+        _all_event_loops_done->count_down();
     }
 }
 
@@ -4801,7 +4809,8 @@ void smp::configure(const smp_options& smp_opts, const reactor_options& reactor_
         }
     };
 
-    _all_event_loops_done.emplace(_shard_count);
+    _other_event_loops_done.emplace(_shard_count - 1);
+    _all_event_loops_done.emplace(1);
 
     seastar_logger.info("Reactor backend: {}", backend_selector);
 

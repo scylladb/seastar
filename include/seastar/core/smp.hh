@@ -37,7 +37,7 @@
 #include <thread>
 #include <ranges>
 #include <span>
-#include <barrier>
+#include <latch>
 
 /// \file
 
@@ -358,7 +358,10 @@ class smp : public std::enable_shared_from_this<smp> {
     unsigned _shard_count = 0;
     std::vector<posix_thread> _threads;
     std::vector<std::function<void ()>> _thread_loops; // for dpdk
-    std::optional<std::barrier<>> _all_event_loops_done;
+    // Shards other than 0 count the first one down and wait for the second,
+    // shard 0 waits for the first one and counts the second down
+    std::optional<std::latch> _other_event_loops_done;
+    std::optional<std::latch> _all_event_loops_done;
     std::unique_ptr<internal::memory_prefaulter> _prefaulter;
     struct qs_deleter {
       unsigned shard_count;
