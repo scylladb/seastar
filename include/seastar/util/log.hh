@@ -32,6 +32,7 @@
 #include <iosfwd>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <seastar/core/internal/fmt.hh>
 
 /// \addtogroup logging
@@ -443,9 +444,20 @@ public:
 
     /// Also output to syslog. default is false
     ///
-    /// NOTE: syslog() can block, which will stall the reactor thread.
-    ///       this should be rare (will have to fill the pipe buffer
-    ///       before syslogd can clear it) but can happen.
+    /// NOTE: each reactor thread logs to the system logger over a private
+    ///       socket, so shards do not contend with each other. If the system
+    ///       logger cannot keep up and its queue fills, logging blocks, and
+    ///       stalls the reactor thread, rather than lose messages. To make
+    ///       this rare, increase the \c net.unix.max_dgram_qlen sysctl; it
+    ///       is sampled when the system logger's socket is created, so it has
+    ///       to be set before that (e.g. at boot). A rate-limited warning
+    ///       is logged when this happens. Messages are only dropped if the
+    ///       system logger cannot be reached at all; their number is logged
+    ///       once it can be reached again.
+    ///
+    /// NOTE: messages from reactor threads always use the \c LOG_USER facility
+    ///       and the program's name, regardless of \c openlog(). Other threads
+    ///       use \c syslog(), which respects \c openlog().
     static void set_syslog_enabled(bool enabled) noexcept;
 
     /// Set the width of shard id field in log messages
@@ -567,6 +579,16 @@ namespace internal {
 struct formattable_exception_ptr {
     std::exception_ptr eptr;
 };
+
+/// Overrides the path of the system logger's socket (\c /dev/log).
+///
+/// For tests, which need a system logger they can control. Must not be called
+/// while any thread may be logging to the system logger. A shard that is
+/// already connected keeps using its current socket until that socket fails
+/// and is re-established.
+///
+/// \param path the path to connect to instead of \c /dev/log
+void set_syslog_socket_path(std::string path);
 
 }
 
