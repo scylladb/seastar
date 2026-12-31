@@ -14,18 +14,29 @@
 # the pull request cover letter (its title and description) as the message:
 #
 # ./scripts/pull_github_pr.sh --squash 6007
+#
+# Cherry-picking and squashing create a new commit, so github would show the
+# pull request as "closed with unmerged commits" once it is pushed. To have it
+# shown as merged, the script replaces the pull request's original branch with
+# the new commit. Use --no-push-original-branch to skip this step:
+#
+# ./scripts/pull_github_pr.sh --no-push-original-branch 6007
 
 set -e
 
 usage() {
-    echo "Usage: $0 [--squash] <pull-request-number>"
+    echo "Usage: $0 [--squash] [--no-push-original-branch] <pull-request-number>"
 }
 
 SQUASH=
+PUSH_ORIGINAL_BRANCH=yes
 while [[ "$1" == -* ]]; do
     case "$1" in
         --squash)
             SQUASH=yes
+            ;;
+        --no-push-original-branch)
+            PUSH_ORIGINAL_BRANCH=
             ;;
         -h|--help)
             usage
@@ -100,6 +111,7 @@ USER_NAME="$(do_curl -s "https://api.github.com/users/$PR_LOGIN" | jq -r .name)"
 echo "$USER_NAME"
 
 git fetch "$REMOTE" "pull/$PR_NUM/head"
+PR_HEAD="$(git rev-parse FETCH_HEAD)"
 
 nr_commits=$(git log --pretty=oneline HEAD..FETCH_HEAD | wc -l)
 
@@ -130,6 +142,10 @@ if [[ -n "$SQUASH" ]]; then
 elif [[ $nr_commits == 1 ]]; then
     commit=$(git log --pretty=oneline HEAD..FETCH_HEAD | awk '{print $1}')
     message="$(git log -1 "$commit" --format="format:%s%n%n%b")"
+    # Already there if a previous run pushed its result to the original branch
+    if grep -qxF "Closes ${PROJECT}#${PR_NUM}" <<< "$message"; then
+        closes=
+    fi
     if ! git cherry-pick "$commit"; then
         echo "Cherry-pick failed. You are now in a subshell. Either resolve with git cherry-pick --continue or git cherry-pick --abort, then exit the subshell"
         head_before="$(git rev-parse HEAD)"
@@ -143,6 +159,60 @@ elif [[ $nr_commits == 1 ]]; then
 else
     git merge --no-ff --log=1000 FETCH_HEAD -m "Merge '$PR_TITLE' from $USER_NAME" -m "${PR_DESCR}${closes}"
 fi
+
+# Replace the original branch of the pull request with HEAD
+push_original_branch() {
+    local repo_url ref commit i
+
+    if [[ "$(jq -r .state <<< "$PR_DATA")" != open ]]; then
+        echo "PR #$PR_NUM is not open"
+        return 1
+    fi
+    # Use the same protocol (ssh or https) as the upstream remote
+    if [[ "$REMOTE_URL" == https://* ]]; then
+        repo_url="$(jq -r .head.repo.clone_url <<< "$PR_DATA")"
+    else
+        repo_url="$(jq -r .head.repo.ssh_url <<< "$PR_DATA")"
+    fi
+    ref="$(jq -r .head.ref <<< "$PR_DATA")"
+    if [[ "$repo_url" == null ]]; then
+        echo "The source repository of PR #$PR_NUM no longer exists"
+        return 1
+    fi
+
+    commit="$(git rev-parse HEAD)"
+    echo "Pushing the new commit to the original branch of PR #$PR_NUM..."
+    # The lease protects commits the contributor added since we fetched
+    git push --force-with-lease="refs/heads/$ref:$PR_HEAD" \
+        "$repo_url" "$commit:refs/heads/$ref" || return 1
+
+    echo
+    echo "Replaced the original branch of PR #$PR_NUM ($ref in $repo_url)"
+    echo "with $commit (it was $PR_HEAD)."
+    echo "If you amend or rebase the commit before pushing it upstream, update the branch again:"
+    echo "    git push --force-with-lease=refs/heads/$ref:$commit $repo_url <new-commit>:refs/heads/$ref"
+
+    # If github sees the upstream push before it notices the new head, it
+    # closes the pull request as unmerged, so wait for it.
+    for ((i = 0; i < 15; i++)); do
+        if [[ "$(do_curl -s "$PR_PREFIX/$PR_NUM" | jq -r .head.sha)" == "$commit" ]]; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Warning: github has not noticed the new head yet, check the PR before pushing upstream"
+}
+
 # commentChar=auto keeps the editor's cleanup from eating lines of the pull
 # request description that start with a '#', e.g. markdown headings
 git -c core.commentChar=auto commit --amend # for a manual double-check
+
+# A real merge contains the original commits, so github recognizes it as is
+if [[ -n "$PUSH_ORIGINAL_BRANCH" ]] && ! git merge-base --is-ancestor "$PR_HEAD" HEAD; then
+    if ! push_original_branch; then
+        echo
+        echo "Could not push to the original branch of PR #$PR_NUM. The local commit is fine and can be"
+        echo "pushed upstream, but github may show the PR as closed with unmerged commits."
+    fi
+    read -r -p "Press Enter to continue " || true
+fi
