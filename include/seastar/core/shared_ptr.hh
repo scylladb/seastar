@@ -111,6 +111,9 @@ namespace internal {
 template <class T, class U>
 struct lw_shared_ptr_accessors;
 
+template <typename T>
+T* lw_shared_ptr_get(const lw_shared_ptr<T>& p) noexcept;
+
 template <class T>
 struct lw_shared_ptr_accessors_esft;
 
@@ -188,6 +191,12 @@ struct lw_shared_ptr_no_esft : private lw_shared_ptr_counter_base {
 ///
 /// To customize, the template must have a `static void dispose(T*)` operator that disposes of
 /// the object.
+///
+/// Using this for an incomplete class also requires including shared_ptr_incomplete.hh, so it
+/// doesn't work with Seastar's C++ module. New code should use an explicit instantiation of
+/// \ref lw_shared_ptr, and \c lw_shared_ptr_dispose() to customize the disposal, as explained
+/// there. If a type has both a specialization and an \c lw_shared_ptr_dispose(), the
+/// specialization is used.
 template <typename T>
 struct lw_shared_ptr_deleter;  // No generic implementation
 
@@ -258,6 +267,88 @@ struct lw_shared_ptr_accessors<T, void_t<decltype(lw_shared_ptr_deleter<T>{})>> 
 
 }
 
+/// A shared pointer, lighter than \ref shared_ptr: the pointer is one word, and the object
+/// carries one more word, its reference count. It doesn't support polymorphism: an
+/// \c lw_shared_ptr<T> always points to a whole \c T.
+///
+/// ### Incomplete types
+///
+/// Copying, moving and comparing pointers never needs the definition of the type they point
+/// to, but destroying the last pointer to an object does. To use \c lw_shared_ptr<thing> in
+/// files that see only a declaration of a type \c thing, add an \c extern \c template
+/// declaration next to it:
+///
+/// \code
+/// struct thing;
+/// extern template class seastar::lw_shared_ptr<thing>;
+/// \endcode
+///
+/// and, in one file that defines \c thing, after its definition, add just this explicit
+/// instantiation:
+///
+/// \code
+/// template class seastar::lw_shared_ptr<thing>;
+/// \endcode
+///
+/// Nothing else is needed. The line must be in only one file, since a program may have only
+/// one explicit instantiation of the template for each type.
+///
+/// This works whether or not \c thing derives from \ref enable_lw_shared_from_this, for
+/// \c lw_shared_ptr<const thing> too, and with Seastar's C++ module. Where the \c extern
+/// \c template declaration is visible, destroying the last pointer, \c release(), hashing a
+/// pointer and \c fmt::ptr() each call a function; copying, moving and comparing stay inline.
+/// Creating an object with \ref make_lw_shared(), dereferencing a pointer (including \c get()
+/// and printing it), and \c lw_shared_ptr<thing>::dispose() still need the definition of
+/// \c thing.
+///
+/// ### Customizing the disposal
+///
+/// To do something other than destroying an object when its last pointer goes away, declare
+/// a function \c lw_shared_ptr_dispose() for its type, in the type's namespace, next to its
+/// declaration, so that every file that uses the pointers sees it:
+///
+/// \code
+/// namespace app {
+/// struct thing;
+/// void lw_shared_ptr_dispose(thing* p) noexcept;
+/// }
+/// \endcode
+///
+/// The application defines this function, and \c lw_shared_ptr calls it, instead of
+/// destroying the object, when the object's last pointer goes away; so does the
+/// \c unique_ptr that \c release() returns, when it's destroyed. From then on, destroying
+/// the object is the function's job: it does it by calling
+/// \c lw_shared_ptr<thing>::dispose(p). It can call that right away, or first start some
+/// asynchronous cleanup and call it when the cleanup is done:
+///
+/// \code
+/// void app::lw_shared_ptr_dispose(thing* p) noexcept {
+///     // Close the thing's files first, and only then destroy it.
+///     // (Real code would also track this future, e.g., with a gate.)
+///     (void)p->close().finally([p] {
+///         seastar::lw_shared_ptr<thing>::dispose(p);
+///     });
+/// }
+/// \endcode
+///
+/// If it never calls it, the object leaks. This works with incomplete types, as explained
+/// above, and with complete ones.
+/// The function must take exactly a \c thing*: one declared for a base class of \c thing,
+/// or one that takes a \c const \c thing*, isn't used for \c thing.
+///
+/// The function is called every time the count of pointers to the object drops to zero. If
+/// \c thing derives from \ref enable_lw_shared_from_this, the function, or the cleanup it
+/// starts, may take a new pointer with \c shared_from_this(); when that pointer goes away,
+/// the function is called again. If the function itself destroys such a pointer before it
+/// returns, it is called again recursively.
+///
+/// The declaration of \c lw_shared_ptr_dispose() must also be visible wherever \c thing is
+/// complete: for example, the header that defines \c thing should include the one that
+/// declares it. A program in which some file uses \c lw_shared_ptr<thing> without seeing
+/// the declaration is ill-formed, and any file may then destroy objects without calling the
+/// function. Declaring the \c extern \c template next to the type, as explained above,
+/// avoids this, because then only the file with the explicit instantiation decides how
+/// objects are destroyed.
 template <typename T>
 class lw_shared_ptr {
     template <typename U>
@@ -276,20 +367,37 @@ private:
         accessors<T>::instantiate_to_value(p);
         return lw_shared_ptr(p);
     }
+    // Destroys the object when its last pointer goes away. Defined outside
+    // the class, so that it isn't implicitly inline: then an explicit
+    // instantiation declaration, "extern template class
+    // seastar::lw_shared_ptr<T>;", keeps it from being instantiated where T
+    // is incomplete (see "Incomplete types", above). lw_shared_ptr<const T>,
+    // which that declaration doesn't cover, calls lw_shared_ptr<T>'s. The
+    // same goes for the two functions below.
+    static void destroy(lw_shared_ptr_counter_base* p) noexcept;
+    // Like destroy(), for an object whose pointer release() returned.
+    static void destroy_released(T* p) noexcept;
+    // Returns the object that p counts: the only step of release() and
+    // internal::lw_shared_ptr_get() that needs the definition of T.
+    static T* value_of(lw_shared_ptr_counter_base* p) noexcept;
 public:
     using element_type = T;
 
     // Destroys the object pointed to by p and disposes of its storage.
-    // The pointer to the object must have been obtained through release().
+    // The pointer to the object must have been obtained through release(),
+    // or passed to lw_shared_ptr_dispose(). Unlike disposer, it doesn't call
+    // lw_shared_ptr_dispose().
     static void dispose(T* p) noexcept {
         accessors<T>::dispose(const_cast<std::remove_const_t<T>*>(p));
     }
 
-    // A functor which calls dispose().
+    // A functor which disposes of an object whose pointer release() returned,
+    // as destroying its last lw_shared_ptr would: it calls
+    // lw_shared_ptr_dispose(), if one is declared for T, or else dispose().
     class disposer {
     public:
         void operator()(T* p) const noexcept {
-            dispose(p);
+            lw_shared_ptr<std::remove_const_t<T>>::destroy_released(const_cast<std::remove_const_t<T>*>(p));
         }
     };
 
@@ -315,7 +423,9 @@ public:
 #pragma GCC diagnostic ignored "-Wuse-after-free"
 #endif
         if (_p && !--_p->_count) {
-            accessors<T>::dispose(_p);
+            // lw_shared_ptr<const T> uses lw_shared_ptr<T>'s, so that one
+            // explicit instantiation serves both.
+            lw_shared_ptr<std::remove_const_t<T>>::destroy(_p);
         }
 #pragma GCC diagnostic pop
     }
@@ -356,13 +466,14 @@ public:
     //
     // Note that in case the raw pointer is extracted from the unique_ptr
     // using unique_ptr::release(), it must be still destroyed using
-    // lw_shared_ptr::disposer or lw_shared_ptr::dispose().
+    // lw_shared_ptr::disposer or lw_shared_ptr::dispose() (which doesn't
+    // call lw_shared_ptr_dispose()).
     std::unique_ptr<T, disposer> release() noexcept {
         auto p = std::exchange(_p, nullptr);
         if (--p->_count) {
             return nullptr;
         } else {
-            return std::unique_ptr<T, disposer>(accessors<T>::to_value(p));
+            return std::unique_ptr<T, disposer>(lw_shared_ptr<std::remove_const_t<T>>::value_of(p));
         }
     }
 
@@ -424,7 +535,74 @@ public:
 
     template <typename U>
     friend class enable_lw_shared_from_this;
+
+    template <typename U>
+    friend U* internal::lw_shared_ptr_get(const lw_shared_ptr<U>& p) noexcept;
 };
+
+namespace internal {
+
+// Converts only to exactly T, so that a function called with it is chosen
+// only if its parameter has type T, and not, for example, a pointer to a
+// base class, when T is a pointer: U is deduced from the parameter's type,
+// without the conversions that a T would allow.
+template <typename T>
+struct exactly {
+    T value;
+    template <typename U>
+    requires std::same_as<U, T>
+    operator U() const noexcept(std::is_nothrow_copy_constructible_v<T>) { return value; }
+};
+
+}
+
+// Defined outside the class, so that it isn't inline; see destroy().
+template <typename T>
+void lw_shared_ptr<T>::destroy(lw_shared_ptr_counter_base* p) noexcept {
+    // The same choice as in destroy_released(), but without a disposal
+    // function this disposes of the counter directly, rather than through
+    // the object's address, which compilers can't always tell isn't null.
+    using disposed = internal::exactly<T*>;
+    if constexpr (requires { lw_shared_ptr_deleter<T>{}; } ||
+            !requires (disposed d) { lw_shared_ptr_dispose(d); }) {
+        accessors<T>::dispose(p);
+    } else {
+        lw_shared_ptr_dispose(disposed{accessors<T>::to_value(p)});
+    }
+}
+
+// Defined outside the class, so that it isn't inline; see destroy().
+template <typename T>
+void lw_shared_ptr<T>::destroy_released(T* p) noexcept {
+    // A disposal function declared for a base class of T would destroy T's
+    // objects as the base's, so only one for exactly T* is used.
+    using disposed = internal::exactly<T*>;
+    // The old way, an lw_shared_ptr_deleter specialization, takes precedence
+    // over a disposal function.
+    if constexpr (!requires { lw_shared_ptr_deleter<T>{}; } &&
+            requires (disposed d) { lw_shared_ptr_dispose(d); }) {
+        lw_shared_ptr_dispose(disposed{p});
+    } else {
+        dispose(p);
+    }
+}
+
+// Defined outside the class, so that it isn't inline; see destroy().
+template <typename T>
+T* lw_shared_ptr<T>::value_of(lw_shared_ptr_counter_base* p) noexcept {
+    return accessors<T>::to_value(p);
+}
+
+namespace internal {
+
+// Returns p.get(), also where T is incomplete, by calling value_of(). For
+// std::hash and fmt::ptr(), which, unlike this friend, can't reach p._p.
+template <typename T>
+T* lw_shared_ptr_get(const lw_shared_ptr<T>& p) noexcept {
+    return p ? lw_shared_ptr<std::remove_const_t<T>>::value_of(p._p) : nullptr;
+}
+
+}
 
 template <typename T, typename... A>
 inline
@@ -747,14 +925,14 @@ template <typename T>
 inline
 bool
 operator==(const lw_shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() == nullptr;
+    return !x;
 }
 
 template <typename T>
 inline
 bool
 operator==(std::nullptr_t, const lw_shared_ptr<T>& y) noexcept {
-    return nullptr == y.get();
+    return !y;
 }
 
 template <typename T, typename U>
@@ -782,14 +960,14 @@ template <typename T>
 inline
 bool
 operator!=(const lw_shared_ptr<T>& x, std::nullptr_t) noexcept {
-    return x.get() != nullptr;
+    return bool(x);
 }
 
 template <typename T>
 inline
 bool
 operator!=(std::nullptr_t, const lw_shared_ptr<T>& y) noexcept {
-    return nullptr != y.get();
+    return bool(y);
 }
 
 template <typename T, typename U>
@@ -897,8 +1075,15 @@ namespace std {
 
 template <typename T>
 struct hash<seastar::lw_shared_ptr<T>> : private hash<T*> {
+    // Like std::hash<std::shared_ptr<T>>, which the C++ standard defines as
+    // the hash of get() ([util.smartptr.hash]), this hashes the object's
+    // address, so that it matches the hash of a raw pointer to the object.
+    // Hashing the count's address would be cheaper where T is incomplete:
+    // the object's offset from its count depends on T's definition (on its
+    // alignment, or on where its enable_lw_shared_from_this base is), so
+    // there this calls a function.
     size_t operator()(const seastar::lw_shared_ptr<T>& p) const {
-        return hash<T*>::operator()(p.get());
+        return hash<T*>::operator()(seastar::internal::lw_shared_ptr_get(p));
     }
 };
 
@@ -915,7 +1100,8 @@ namespace fmt {
 
 template<typename T>
 const void* ptr(const seastar::lw_shared_ptr<T>& p) {
-    return p.get();
+    // Not get(), which needs the definition of T, but the same value.
+    return seastar::internal::lw_shared_ptr_get(p);
 }
 
 template<typename T>
