@@ -5304,9 +5304,26 @@ reactor::destroy_scheduling_group(scheduling_group sg) noexcept {
     if (sg._id >= max_scheduling_groups()) {
         on_fatal_internal_error(seastar_logger, format("Invalid scheduling_group {}", sg._id));
     }
-    return with_scheduling_group(sg, [this, sg] () {
+    // A failed destruction may have destroyed the group on this shard but not
+    // on others, so a retry finds it destroyed here.
+    if (!_task_queues[sg._id]) {
+        return make_ready_future<>();
+    }
+    // A task that is still queued in the group would run after the group's
+    // specific values or its task queue are destroyed, so the destruction
+    // stops there. The check runs before each of the two steps.
+    auto check_no_queued_tasks = [this, sg] {
+        const auto& q = *_task_queues[sg._id];
+        if (!q._q.empty()) {
+            on_internal_error(seastar_logger, format("Cannot destroy scheduling group {}: it still has queued tasks ({})",
+                    q._name, q._q.size()));
+        }
+    };
+    return with_scheduling_group(sg, [this, sg, check_no_queued_tasks] () {
+        check_no_queued_tasks();
         get_sg_data(sg).specific_vals.clear();
-    }).then( [this, sg] () {
+    }).then( [this, sg, check_no_queued_tasks] () {
+        check_no_queued_tasks();
         get_sg_data(sg).queue_is_initialized = false;
         _task_queues[sg._id].reset();
         for (auto&& queue : _io_queues) {

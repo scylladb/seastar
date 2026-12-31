@@ -23,7 +23,9 @@
 #include <vector>
 #include <chrono>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_runner.hh>
@@ -390,6 +392,32 @@ SEASTAR_THREAD_TEST_CASE(sg_rename_recreate_with_the_same_name) {
     for (scheduling_group sg : sgs) {
         destroy_scheduling_group(sg).get();
     }
+}
+
+// Checks that a scheduling group that still has a queued task is not
+// destroyed: the task would run in a destroyed group. The task is queued on
+// shard 0 only, so the group is destroyed on the other shards, and the
+// destruction is retried after the task ends.
+// This test must come before sg_key_constructor_exception_when_creating_new_key,
+// after which no scheduling group can be created.
+SEASTAR_THREAD_TEST_CASE(sg_destroy_fails_while_a_task_is_queued) {
+    auto sg = create_scheduling_group("busy", 100).get();
+    // The fiber always has a task queued in the group, until it is stopped.
+    bool stop = false;
+    auto fiber = with_scheduling_group(sg, [] (const bool& stop) -> future<> {
+        while (!stop) {
+            co_await yield();
+        }
+    }, std::cref(stop));
+
+    {
+        testing::scoped_no_abort_on_internal_error no_abort;
+        BOOST_REQUIRE_THROW(destroy_scheduling_group(sg).get(), std::runtime_error);
+    }
+
+    stop = true;
+    fiber.get();
+    destroy_scheduling_group(sg).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(sg_key_constructor_exception_when_creating_new_key) {
