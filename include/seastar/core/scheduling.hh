@@ -129,6 +129,13 @@ future<scheduling_group> create_scheduling_group(sstring name, sstring shortname
 ///
 /// Destroys a \ref scheduling_group previously created with create_scheduling_group().
 /// The destroyed group must not be currently in use and must not be used later.
+/// A task that is still queued in the group on a shard is a use of the group:
+/// the destruction then calls on_internal_error() and leaves the task queue of
+/// the group on that shard, so the returned future fails, unless
+/// set_abort_on_internal_error() makes the error abort. The group may then be
+/// destroyed on other shards already, so it must not be used, and no group may
+/// be created, until destroy_scheduling_group() is called again, after the
+/// queued tasks end.
 ///
 /// The operation is global and affects all shards.
 ///
