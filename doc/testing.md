@@ -49,6 +49,23 @@ seastar_add_test(woof_test
   SOURCES woof.cc)
 ```
 
+## Testing with C++ Modules
+
+When Seastar is built as a C++ module (`Seastar_MODULE`), the testing libraries provide modules too: `seastar.testing` for unit tests and `seastar.perf_testing` for perf tests. Modules don't export macros, so a test includes the macros it uses, and imports the declarations:
+
+```cpp
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh> // in one translation unit of the test program
+
+import seastar;
+import seastar.testing;
+```
+
+Test bodies use Boost.Test's assertion macros, so the test includes Boost.Test as well. A perf test needs neither Boost.Test nor `main.hh`: it includes `<seastar/testing/perf_tests_macros.hh>` and imports `seastar` and `seastar.perf_testing`.
+
+`<seastar/testing/main.hh>` defines the `main()` that runs the tests in a Seastar reactor. The macros headers never define `main()`, even if `SEASTAR_TESTING_MAIN` is defined; that macro only applies to `<seastar/testing/seastar_test.hh>` and the headers that include it.
+
 ## Fuzz Testing
 
 Seastar supports fuzz testing using [libFuzzer](https://llvm.org/docs/LibFuzzer.html) for testing non-reactor code. Fuzz tests are built only in `fuzz` mode.

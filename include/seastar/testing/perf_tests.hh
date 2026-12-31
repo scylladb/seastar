@@ -31,6 +31,7 @@
 #include <seastar/core/loop.hh>
 #include <seastar/testing/linux_perf_event.hh>
 #include <seastar/util/noncopyable_function.hh>
+#include <seastar/testing/perf_tests_macros.hh> // IWYU pragma: export
 
 // Avoid `using namespace seastar;` here: it would inject
 // seastar::file_handle into global scope, conflicting with POSIX
@@ -272,64 +273,3 @@ void do_not_optimize(const T& v)
 }
 
 }
-
-// PERF_TEST and PERF_TEST_F support both synchronous and asynchronous functions.
-// The former should return `void`, the latter `future<>`.
-// PERF_TEST_C executes a coroutine function, if enabled.
-// PERF_TEST_CN executes a coroutine function, if enabled, returning the number of inner-loops.
-//
-// Test cases may perform multiple operations in a single run, this may be desirable
-// if the cost of an individual operation is very small. This allows measuring either
-// the latency of throughput depending on how the test in written. In such cases,
-// the test function shall return either size_t or future<size_t> for synchronous and
-// asynchronous cases respectively. The returned value shall be the number of iterations
-// done in a single test run.
-
-#define PERF_TEST_F(test_group, test_case) \
-    struct test_##test_group##_##test_case : test_group { \
-        [[gnu::always_inline]] inline auto run(); \
-    }; \
-    static ::perf_tests::internal::test_registrar<test_##test_group##_##test_case> \
-    test_##test_group##_##test_case##_registrar(#test_group, #test_case); \
-    [[gnu::always_inline]] auto test_##test_group##_##test_case::run()
-
-#define PERF_TEST(test_group, test_case) \
-    struct test_##test_group##_##test_case { \
-        [[gnu::always_inline]] inline auto run(); \
-    }; \
-    static ::perf_tests::internal::test_registrar<test_##test_group##_##test_case> \
-    test_##test_group##_##test_case##_registrar(#test_group, #test_case); \
-    [[gnu::always_inline]] auto test_##test_group##_##test_case::run()
-
-
-#define PERF_TEST_C(test_group, test_case) \
-    struct test_##test_group##_##test_case : test_group { \
-        inline future<> run(); \
-    }; \
-    static ::perf_tests::internal::test_registrar<test_##test_group##_##test_case> \
-    test_##test_group##_##test_case##_registrar(#test_group, #test_case); \
-    future<> test_##test_group##_##test_case::run()
-
-#define PERF_TEST_CN(test_group, test_case) \
-    struct test_##test_group##_##test_case : test_group { \
-        inline future<size_t> run(); \
-    }; \
-    static ::perf_tests::internal::test_registrar<test_##test_group##_##test_case> \
-    test_##test_group##_##test_case##_registrar(#test_group, #test_case); \
-    future<size_t> test_##test_group##_##test_case::run()
-
-
-#define CONCAT_IMPL(a, b) a##b
-#define CONCAT(a, b) CONCAT_IMPL(a, b)
-
-// Installs a pre-run hook.
-//
-// Register a function to be called before each test run. These are called before
-// all runs include the "dry run" used to estimate the number of iterations, if
-// that is used.
-//
-// Multiple hooks may be registered, they will be called in order of registration.
-//
-// Hooks cannot be deregistered.
-#define PERF_PRE_RUN_HOOK(hook) \
-    static int CONCAT(hook_registrar_, __COUNTER__) = ::perf_tests::internal::register_pre_run_hook(hook);
