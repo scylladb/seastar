@@ -37,7 +37,7 @@
 #include <thread>
 #include <ranges>
 #include <span>
-#include <barrier>
+#include <latch>
 
 /// \file
 
@@ -358,7 +358,10 @@ class smp : public std::enable_shared_from_this<smp> {
     unsigned _shard_count = 0;
     std::vector<posix_thread> _threads;
     std::vector<std::function<void ()>> _thread_loops; // for dpdk
-    std::optional<std::barrier<>> _all_event_loops_done;
+    // Shards other than 0 count the first one down and wait for the second,
+    // shard 0 waits for the first one and counts the second down
+    std::optional<std::latch> _other_event_loops_done;
+    std::optional<std::latch> _all_event_loops_done;
     std::unique_ptr<internal::memory_prefaulter> _prefaulter;
     struct qs_deleter {
       unsigned shard_count;
@@ -385,6 +388,10 @@ public:
     void cleanup() noexcept;
     void cleanup_cpu();
     void arrive_at_event_loop_end();
+    /// Checks if all the shards but shard 0 have left their event loops.
+    ///
+    /// It's shard 0 that waits for the others, so it's the one to call it.
+    bool other_event_loops_done() const noexcept;
     void join_all();
     static bool main_thread() { return std::this_thread::get_id() == _tmain; }
 
@@ -452,6 +459,11 @@ public:
     }
     static bool poll_queues();
     static bool pure_poll_queues();
+    /// Checks if this shard has responses to requests from the given shard
+    /// that didn't yet get into the response queue.
+    ///
+    /// Must be called on a reactor thread with the ID of an existing shard.
+    static bool has_unflushed_responses_to(shard_id shard);
 
     /// Returns a range of all shard IDs.
     ///
