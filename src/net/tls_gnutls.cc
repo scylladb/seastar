@@ -1330,6 +1330,10 @@ private:
         }
         auto [ec, subject] = get_gtls_string(gnutls_x509_crt_get_dn, peer_leaf_cert.get());
         auto [ec2, issuer] = get_gtls_string(gnutls_x509_crt_get_issuer_dn, peer_leaf_cert.get());
+        // An empty subject is legal when the identity is in the SAN (RFC 5280, 4.1.2.6)
+        if (ec == GNUTLS_E_REQUESTED_DATA_NOT_AVAILABLE) {
+            ec = GNUTLS_E_SUCCESS;
+        }
         if (ec || ec2) {
             throw std::runtime_error("error while extracting certificate DN strings");
         }

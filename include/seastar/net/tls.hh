@@ -162,7 +162,7 @@ namespace tls {
      * Callback prototype for receiving Distinguished Name (DN) information
      *
      * \param type Our own role in the TLS handshake (client vs. server)
-     * \param subject The subject DN string
+     * \param subject The subject DN string (empty if the certificate's subject is empty)
      * \param issuer The issuer DN string
      */
     using dn_callback = noncopyable_function<void(session_type type, sstring subject, sstring issuer)>;
@@ -535,6 +535,8 @@ namespace tls {
      * The function returns DN information on success. If the peer didn't send the certificate
      * during the handshake the function returns nullopt. If the socket is not connected the
      * system_error exception will be thrown.
+     * The returned subject is empty if the certificate's subject is empty, which is legal
+     * when the peer is identified by its subject alternative names.
      */
     future<std::optional<session_dn>> get_dn_information(connected_socket& socket);
 

@@ -1597,6 +1597,58 @@ SEASTAR_THREAD_TEST_CASE(test_malformed_alt_names) {
     }
 }
 
+SEASTAR_THREAD_TEST_CASE(test_empty_subject_dn) {
+    tls::credentials_builder cb;
+    cb.set_x509_key_file(certfile("mtls_client_empty_subject.crt"),
+            certfile("mtls_client_empty_subject.key"), tls::x509_crt_format::PEM).get();
+    cb.set_x509_trust_file(certfile("mtls_ca.crt"), tls::x509_crt_format::PEM).get();
+
+    tls::credentials_builder sb;
+    sb.set_x509_key_file(certfile("mtls_server.crt"), certfile("mtls_server.key"), tls::x509_crt_format::PEM).get();
+    sb.set_x509_trust_file(certfile("mtls_ca.crt"), tls::x509_crt_format::PEM).get();
+    sb.set_client_auth(tls::client_auth::REQUIRE);
+
+    // Without the callback, get_dn_information() is the first to extract the DN.
+    for (bool use_callback : {false, true}) {
+        auto server_creds = sb.build_server_credentials();
+        std::optional<session_dn> callback_dn;
+        if (use_callback) {
+            server_creds->set_dn_verification_callback([&] (tls::session_type, sstring subject, sstring issuer) {
+                callback_dn = session_dn{.subject = std::move(subject), .issuer = std::move(issuer)};
+            });
+        }
+
+        auto tx = ::make_lw_shared<loopback_buffer>(nullptr, loopback_buffer::type::SERVER_TX);
+        auto rx = ::make_lw_shared<loopback_buffer>(nullptr, loopback_buffer::type::CLIENT_TX);
+        auto server = tls::wrap_server(server_creds,
+                connected_socket(std::make_unique<loopback_connected_socket_impl>(tx, rx))).get();
+        auto client = tls::wrap_client(cb.build_certificate_credentials(),
+                connected_socket(std::make_unique<loopback_connected_socket_impl>(rx, tx))).get();
+        auto cleanup = defer([&] () noexcept {
+            server.shutdown_input();
+            server.shutdown_output();
+            client.shutdown_input();
+            client.shutdown_output();
+        });
+
+        // Asking both sides for the peer's DN also drives the handshake.
+        auto [dn, server_dn] = when_all_succeed(tls::get_dn_information(server), tls::get_dn_information(client)).get();
+        BOOST_REQUIRE(dn.has_value());
+        BOOST_REQUIRE_EQUAL(dn->subject, "");
+        BOOST_REQUIRE(dn->issuer.find("redpanda.com") != sstring::npos);
+
+        BOOST_REQUIRE_EQUAL(callback_dn.has_value(), use_callback);
+        if (callback_dn) {
+            BOOST_REQUIRE_EQUAL(callback_dn->subject, "");
+            BOOST_REQUIRE_EQUAL(callback_dn->issuer, dn->issuer);
+        }
+
+        auto names = tls::get_alt_name_information(server, {tls::subject_alt_name_type::uri}).get();
+        BOOST_REQUIRE_EQUAL(names.size(), 1);
+        BOOST_REQUIRE_EQUAL(std::get<sstring>(names.front().value), "spiffe://example.com/client");
+    }
+}
+
 SEASTAR_THREAD_TEST_CASE(test_peer_certificate_chain_handling) {
     tls::credentials_builder b;
 
