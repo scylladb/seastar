@@ -87,6 +87,12 @@ future<> connection::do_response_loop() {
 }
 
 future<> connection::start_response() {
+    // While writing the response, disable the read timeout even though
+    // the server might already be reading the next request. If the connection
+    // dies we'll notice this when failing to write the response, and don't
+    // need to notice this via a read timeout. we'll re-arm the read timeout
+    // timer below - when we finish writing the response.
+    _request_timeout_timer.cancel();
     return _resp->write_reply(out()).then_wrapped([this] (auto f) {
         if (f.failed()) {
             // In case of an error during the write close the connection
@@ -119,6 +125,14 @@ future<> connection::start_response() {
             f.ignore_ready_future();
         }
         _resp.reset();
+        // Re-arm the timer only if we are still waiting for the next request
+        // (its line and headers). A client that pipelines requests may have
+        // sent the next request already, and the server may now be reading
+        // its body or running its handler, which the timeout doesn't cover.
+        _request_timeout_timer.cancel();
+        if (_awaiting_request && _server._request_timeout.count() > 0) {
+            _request_timeout_timer.arm(_server._request_timeout);
+        }
         return make_ready_future<>();
     });
 }
@@ -200,6 +214,11 @@ void connection::generate_error_reply_and_close(std::unique_ptr<http::request> r
 future<> connection::read_one() {
     _parser.init();
     _parser.set_size_limit(_server.get_request_size_limit());
+    _awaiting_request = true;
+    _request_timeout_timer.cancel();
+    if (_server._request_timeout.count() > 0) {
+        _request_timeout_timer.arm(_server._request_timeout);
+    }
     return _read_buf.consume([this] (temporary_buffer<char> buf) {
         // A request is being read from its first byte, rather than from when its
         // headers have been parsed: a client may be partway through sending them.
@@ -208,6 +227,8 @@ future<> connection::read_one() {
         }
         return _parser(std::move(buf));
     }).then([this] () mutable {
+        _awaiting_request = false;
+        _request_timeout_timer.cancel();
         if (_parser.eof()) {
             _done = true;
             return make_ready_future<>();

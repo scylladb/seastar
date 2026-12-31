@@ -43,6 +43,7 @@
 #include <seastar/net/tls.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/scheduling.hh>
+#include <seastar/core/lowres_clock.hh>
 
 namespace seastar {
 
@@ -160,6 +161,11 @@ class connection : public boost::intrusive::list_base_hook<> {
     // protocol would make disagree.
     listener_entry* _listener = nullptr;
     const bool _tls;
+    // Timer to enforce set_request_timeout()
+    timer<lowres_clock> _request_timeout_timer;
+    // Whether we are waiting for the next request's line and headers - the
+    // part of a request that set_request_timeout() limits.
+    bool _awaiting_request = false;
 public:
 
     connection(http_server& server, connected_socket&& fd, bool tls)
@@ -180,7 +186,8 @@ public:
             , _write_buf(_fd.output())
             , _client_addr(std::move(client_addr))
             , _server_addr(std::move(server_addr))
-            , _tls(tls) {
+            , _tls(tls)
+            , _request_timeout_timer([this] { _fd.shutdown_input(); }) {
         on_new_connection();
     }
     ~connection();
@@ -278,6 +285,7 @@ class http_server {
     gate _task_gate;
     std::optional<net::keepalive_params> _keepalive_params;
     std::optional<scheduling_group> _request_scheduling_group;
+    std::chrono::milliseconds _request_timeout = 0ms;
 public:
     routes _routes;
     using connection = seastar::httpd::connection;
@@ -286,8 +294,51 @@ public:
         _date_format_timer.arm_periodic(1s);
     }
 
+    /**
+     * Enable or disable TCP keepalive on accepted connections. The kernel
+     * will periodically send keepalive probes on idle connections, and close
+     * connections that do not respond - with the given keepalive_params
+     * determining how often to probe and when to give up.
+     *
+     * Note that set_keepalive_parameters() and set_request_timeout() are
+     * different mechanisms that may be used to achieve similar goals, and
+     * it's not recommended to use both simultaneously.
+     */
     void set_keepalive_parameters(std::optional<net::keepalive_params> params) {
         _keepalive_params = std::move(params);
+    }
+
+    /**
+     * Enable closing a connection if the next request on it - its request
+     * line and headers - is not received within the given timeout duration.
+     * The timer starts when the server starts waiting for a request: when the
+     * connection is accepted, and when the response to the previous request
+     * has been written. It stops when the request line and headers have been
+     * read: reading the request's body, running its handler and writing its
+     * response are not limited by this timeout.
+     *
+     * This feature will typically close idle connections (a.k.a. persistent
+     * connections or HTTP "keep alive") but can also close connections to
+     * clients that died in the middle of sending a request's headers.
+     * Expiring such hung connections is important - otherwise defunct
+     * connections belonging to dead clients or forgotten load-balancer
+     * sessions can accumulate indefinitely, consuming growing server
+     * resources. A timeout on receiving the request line and headers, whether
+     * or not they are making slow progress, is also a protection against
+     * "slowloris" attacks.
+     *
+     * If the timeout is zero (this is the default), request timeout is
+     * disabled.
+     *
+     * A server which expects to handle very low-bandwidth clients should be
+     * careful not to set the request timeout too low.
+     *
+     * Note that set_keepalive_parameters() and set_request_timeout() are
+     * different mechanisms that may be used to achieve similar goals, and
+     * it's not recommended to use both simultaneously.
+     */
+    void set_request_timeout(std::chrono::milliseconds timeout) {
+        _request_timeout = timeout;
     }
 
     size_t get_content_length_limit() const;
