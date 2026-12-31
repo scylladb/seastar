@@ -28,6 +28,8 @@
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/core/smp.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/core/io_queue.hh>
 #include <seastar/core/loop.hh>
@@ -193,6 +195,60 @@ SEASTAR_THREAD_TEST_CASE(test_relabel_add_labels) {
         sm::make_counter("counter_2", sm::description("counter 2"), [] { return 2; })
     });
     BOOST_CHECK_EQUAL(count_by_label("level"), 2);
+    sm::set_relabel_configs({}).get();
+}
+
+// A shard sends a new label name to the other shards in the background, so the
+// test polls for it.
+static bool label_is_known_on(unsigned shard, const seastar::sstring& label) {
+    using namespace std::chrono_literals;
+    auto deadline = seastar::lowres_clock::now() + 10s;
+    while (!seastar::smp::submit_to(shard, [label] {
+        return seastar::metrics::impl::get_local_impl()->get_labels().contains(label);
+    }).get()) {
+        if (seastar::lowres_clock::now() > deadline) {
+            return false;
+        }
+        seastar::sleep(1ms).get();
+    }
+    return true;
+}
+
+static void require_label_on_all_shards(const seastar::sstring& label) {
+    for (auto shard : seastar::this_smp_all_shards()) {
+        BOOST_REQUIRE_MESSAGE(label_is_known_on(shard, label),
+                fmt::format("label {} did not reach shard {}", label, shard));
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_label_names_reach_all_shards) {
+    namespace sm = seastar::metrics;
+    if (seastar::this_smp_shard_count() < 2) {
+        return;
+    }
+
+    // configure() sends the label names that a shard knows to all shards.
+    sm::impl::get_local_impl()->add_labels({"configured_label"});
+    sm::options opts(nullptr);
+    sm::configure(opts).get();
+    require_label_on_all_shards("configured_label");
+
+    // After configure(), a registration sends a new label name.
+    sm::metric_groups metrics;
+    metrics.add_group("propagation", {
+        sm::make_counter("metric", sm::description("metric"),
+                {sm::label("registered_label")("value")}, [] { return 1; })
+    });
+    require_label_on_all_shards("registered_label");
+
+    // A relabeling that adds a label name also sends it.
+    std::vector<sm::relabel_config> rl(1);
+    rl[0].source_labels = {"__name__"};
+    rl[0].target_label = "relabeled_label";
+    rl[0].replacement = "value";
+    rl[0].expr = "propagation_metric";
+    sm::set_relabel_configs(rl).get();
+    require_label_on_all_shards("relabeled_label");
     sm::set_relabel_configs({}).get();
 }
 

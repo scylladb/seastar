@@ -35,6 +35,8 @@
 #include <seastar/core/relabel_config.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/core/smp.hh>
+#include <seastar/util/log.hh>
 
 namespace seastar {
 extern seastar::logger seastar_logger;
@@ -126,7 +128,9 @@ future<> configure(const options& opts) {
     impl::config c;
     c.hostname = opts.metrics_hostname.get_value();
     return smp::invoke_on_all([c] {
-        impl::get_local_impl()->set_config(c);
+        auto local_impl = impl::get_local_impl();
+        local_impl->set_config(c);
+        return local_impl->propagate_labels();
     });
 }
 
@@ -438,6 +442,34 @@ void impl::remove_registration(const metric_id& id) {
     }
 }
 
+void impl::add_labels(const std::set<sstring>& labels) {
+    _labels.insert(labels.begin(), labels.end());
+}
+
+void impl::register_labels(const labels_type& labels) {
+    std::set<sstring> new_labels;
+    for (const auto& [name, _] : labels) {
+        if (_labels.insert(name).second && _propagate_new_labels) {
+            new_labels.insert(name);
+        }
+    }
+    if (new_labels.empty()) {
+        return;
+    }
+    (void)smp::invoke_on_others([new_labels = std::move(new_labels)] {
+        get_local_impl()->add_labels(new_labels);
+    }).handle_exception([] (std::exception_ptr ex) {
+        seastar_logger.warn("Metrics: failed to propagate label names to the other shards: {}", seastar::formattable(ex));
+    });
+}
+
+future<> impl::propagate_labels() {
+    _propagate_new_labels = true;
+    return smp::invoke_on_others([labels = _labels] {
+        get_local_impl()->add_labels(labels);
+    });
+}
+
 void unregister_metric(const metric_id & id) {
     get_local_impl()->remove_registration(id);
 }
@@ -562,9 +594,6 @@ register_ref impl::add_registration(const metric_id& id, const metric_type& type
             throw std::runtime_error("registering metrics " + name + " registered with different type.");
         }
         metric[rm->info().id.internalized_labels()] = rm;
-        for (auto&& i : rm->info().id.labels()) {
-            _labels.insert(i.first);
-        }
     } else {
         _value_map[name].info().type = type.base_type;
         _value_map[name].info().d = d;
@@ -574,6 +603,8 @@ register_ref impl::add_registration(const metric_id& id, const metric_type& type
         impl::update_aggregate(_value_map[name].info());
         _value_map[name][rm->info().id.internalized_labels()] = rm;
     }
+
+    register_labels(rm->info().id.labels());
     dirty();
 
     return rm;
@@ -620,6 +651,8 @@ future<metric_relabeling_result> impl::set_relabel_configs(const std::vector<rel
             }
 
             family.second[ilb] = rm;
+            // Only a metric whose labels changed can bring a new label name.
+            register_labels(*ilb);
         }
     }
     return make_ready_future<metric_relabeling_result>(conflicts);
