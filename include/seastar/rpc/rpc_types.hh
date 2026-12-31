@@ -54,10 +54,23 @@ struct stats {
     counter_type pending = 0;
     counter_type exception_received = 0;
     counter_type sent_messages = 0;
+    counter_type received_messages = 0;
     counter_type wait_reply = 0;
     counter_type timeout = 0;
     counter_type delay_samples = 0;
     std::chrono::duration<double> delay_total = std::chrono::duration<double>(0);
+    // Bytes written to the socket, i.e. after compression (if negotiated)
+    counter_type sent_bytes = 0;
+    // Same as above, but before compression. Equals sent_bytes if there's none
+    counter_type sent_bytes_uncompressed = 0;
+    // Bytes read from the socket, i.e. before decompression (if negotiated)
+    counter_type received_bytes = 0;
+    // Same as above, but after decompression. Equals received_bytes if there's none
+    counter_type received_bytes_uncompressed = 0;
+    // Client only. Connection is established when the negotiation completes
+    counter_type connects = 0;
+    // Counts failures to establish a connection (client only) and failures of established ones
+    counter_type connection_errors = 0;
 };
 
 class connection_id {
