@@ -45,6 +45,7 @@
 #include <type_traits>
 
 using namespace std::literals;
+using namespace fmt::literals;
 
 template<>
 struct fmt::formatter<seastar::metrics::impl::metric_value> {
@@ -56,10 +57,10 @@ struct fmt::formatter<seastar::metrics::impl::metric_value> {
         switch (v.type()) {
         case seastar::metrics::impl::data_type::GAUGE:
         case seastar::metrics::impl::data_type::REAL_COUNTER:
-            return format_to(ctx.out(), FMT_COMPILE("{:.6f}"), v.d());
+            return format_to(ctx.out(), "{:.6f}"_cf, v.d());
             break;
         case seastar::metrics::impl::data_type::COUNTER:
-            return format_to(ctx.out(), FMT_COMPILE("{}"), v.i());
+            return format_to(ctx.out(), "{}"_cf, v.i());
             break;
         case seastar::metrics::impl::data_type::HISTOGRAM:
         case seastar::metrics::impl::data_type::SUMMARY:
@@ -824,7 +825,7 @@ static inline void write_series(buf_t& buf, std::string_view name, const labels_
     // For a floating-point value (a histogram's or summary's sum), "{}" prints
     // the shortest representation that converts back to the same double, so
     // no precision is lost. "{:g}" would keep only 6 significant digits.
-    fmt::format_to(buf.back_insert_begin(), FMT_COMPILE("{}\n"), v);
+    fmt::format_to(buf.back_insert_begin(), "{}\n"_cf, v);
 };
 
 
@@ -843,7 +844,7 @@ void write_histogram(buf_t& buf, const config& ctx, std::string_view name, const
 
     for (auto  i : h.buckets) {
         write_series(buf, name, labels, ctx, i.count, "_bucket",
-            extra_label{"le", fmt::format(FMT_COMPILE("{:f}"), i.upper_bound)} );
+            extra_label{"le", fmt::format("{:f}"_cf, i.upper_bound)} );
     }
     write_series(buf, name, labels, ctx, h.sample_count, "_bucket", extra_label{"le", "+Inf"} );
 }
@@ -863,13 +864,13 @@ void write_summary(buf_t& buf, const config& ctx, std::string_view name, const s
 
     for (auto  i : h.buckets) {
         write_series(buf, name, labels, ctx, i.count, "",
-            extra_label{"quantile", fmt::format(FMT_COMPILE("{:f}"), i.upper_bound)} );
+            extra_label{"quantile", fmt::format("{:f}"_cf, i.upper_bound)} );
     }
 }
 
 void write_value_as_string(buf_t& s, const mi::metric_value& value) noexcept {
     try {
-        fmt::format_to(s.back_insert_begin(), FMT_COMPILE("{}\n"), value);
+        fmt::format_to(s.back_insert_begin(), "{}\n"_cf, value);
     } catch (const std::range_error& e) {
         seastar_logger.debug("prometheus: write_value_as_string: {}: {}", s.str(), e.what());
         s << "NaN\n";
