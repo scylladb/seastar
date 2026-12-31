@@ -57,9 +57,12 @@ static bool is_unsafe_path(std::string_view path) {
     return false;
 }
 
+// End doc_root with '/', or "/srv/public" would also serve "/srv/public-private".
+// An empty doc_root means the working directory, so it must not become "/".
 directory_handler::directory_handler(const sstring& doc_root,
         file_transformer* transformer)
-        : file_interaction_handler(transformer), doc_root(doc_root) {
+        : file_interaction_handler(transformer),
+        doc_root(doc_root.empty() || doc_root.ends_with('/') ? doc_root : doc_root + "/") {
 }
 
 future<std::unique_ptr<http::reply>> directory_handler::handle(const sstring& path,
