@@ -1085,6 +1085,70 @@ SEASTAR_THREAD_TEST_CASE(test_reload_certificates) {
     }
 }
 
+// The DN verification callback is set on the credentials object; the builder
+// has no equivalent. A reload rebuilds the credentials from the builder, and
+// must keep the callback, or a peer it rejects is accepted after the first
+// reload.
+SEASTAR_THREAD_TEST_CASE(test_reload_keeps_dn_verification_callback) {
+    tmpdir tmp;
+
+    namespace fs = std::filesystem;
+
+    auto trust = (tmp.path() / "catest.pem").native();
+    fs::copy_file(certfile("catest.pem"), trust);
+
+    bool reloaded = false;
+    promise<> p;
+
+    tls::credentials_builder b;
+    b.set_x509_trust_file(trust, tls::x509_crt_format::PEM).get();
+
+    auto client_creds = b.build_reloadable_certificate_credentials([&](const std::unordered_set<sstring>&, std::exception_ptr ep) {
+        if (!ep && !std::exchange(reloaded, true)) {
+            p.set_value();
+        }
+    }).get();
+
+    unsigned calls = 0;
+    client_creds->set_dn_verification_callback([&calls](tls::session_type, sstring, sstring) {
+        ++calls;
+        throw tls::verification_error("rejected by the DN callback");
+    });
+
+    tls::credentials_builder sb;
+    sb.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    sb.set_dh_level();
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    auto addr = ::make_ipv4_address( {0x7f000001, 4713});
+    auto server = tls::listen(sb.build_server_credentials(), addr, opts);
+
+    auto require_rejected = [&] {
+        auto sa = server.accept();
+        auto c = tls::connect(client_creds, addr, tls::tls_options{.server_name = "test.scylladb.org"}).get();
+        auto s = sa.get();
+        auto in = s.connection.input();
+        auto server_side = in.read().discard_result().handle_exception([](std::exception_ptr) {});
+        BOOST_REQUIRE_THROW(tls::get_dn_information(c).get(), tls::verification_error);
+        c.shutdown_output();
+        server_side.get();
+        in.close().get();
+    };
+
+    require_rejected();
+    BOOST_REQUIRE_GT(calls, 0);
+
+    // Rewrite the trust file with the same contents to trigger a reload.
+    fs::copy_file(certfile("catest.pem"), tmp.path() / "catest0.pem");
+    rename_file((tmp.path() / "catest0.pem").native(), trust).get();
+    p.get_future().get();
+
+    auto calls_before_reload = calls;
+    require_rejected();
+    BOOST_REQUIRE_GT(calls, calls_before_reload);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_reload_broken_certificates) {
     tmpdir tmp;
 

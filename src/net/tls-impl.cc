@@ -662,13 +662,23 @@ void tls::reloadable_credentials<tls::server_credentials>::rebuild(const credent
     builder.rebuild(*this);
 }
 
+// Settings made on the credentials object itself, with no credentials_builder
+// equivalent, must survive a reload. Losing the DN verification callback
+// would silently accept peers that the application rejects.
+static void keep_credentials_settings(tls::credentials_impl& to, const tls::credentials_impl& from) {
+    to._dn_callback = from._dn_callback;
+    to._enable_certificate_verification = from._enable_certificate_verification;
+}
+
 void tls::credentials_builder::rebuild(certificate_credentials& creds) const {
     auto tmp = build_certificate_credentials();
+    keep_credentials_settings(*tmp->_impl, *creds._impl);
     creds._impl = std::move(tmp->_impl);
 }
 
 void tls::credentials_builder::rebuild(server_credentials& creds) const {
     auto tmp = build_server_credentials();
+    keep_credentials_settings(*tmp->_impl, *creds._impl);
     creds._impl = std::move(tmp->_impl);
 }
 
