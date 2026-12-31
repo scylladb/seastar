@@ -430,6 +430,8 @@ using metric_values = std::deque<value_vector>;
 struct values_copy {
     shared_ptr<metric_metadata> metadata;
     metric_values values;
+    /// The shape generation of \c metadata, see impl::generation().
+    uint64_t generation = 0;
 };
 
 struct config {
@@ -442,9 +444,13 @@ class impl {
     value_map _value_map;
     config _config;
     bool _dirty = true;
+    uint64_t _generation = 0;
     shared_ptr<metric_metadata> _metadata;
     std::set<sstring> _labels;
     std::vector<std::deque<metric_function>> _current_metrics;
+    // For each metric in _metadata with skip_when_empty, in order, whether
+    // it was empty when the values were last read.
+    std::vector<bool> _skipped_metrics;
     // The distinct collectors of the enabled metrics. The functions in
     // _current_metrics keep them alive.
     std::vector<internal::collector_base*> _current_collectors;
@@ -484,6 +490,36 @@ public:
 
     void dirty() {
         _dirty = true;
+    }
+
+    /*!
+     * \brief The generation of the metrics' shape on this shard
+     *
+     * The shape is everything reported about the metrics except their
+     * values: which metrics exist and are enabled, their labels,
+     * their families' metadata (including the aggregation labels), and
+     * which metrics with skip_when_empty were empty when the values were
+     * last read, and so are skipped.
+     * The generation changes whenever the shape changes, and the
+     * same generation always refers to the same shape.
+     */
+    uint64_t generation() {
+        update_metrics_if_needed();
+        return _generation;
+    }
+
+    /*!
+     * \brief Updates which metrics are skipped, after reading the values
+     *
+     * \param skipped for each metric in metadata() with skip_when_empty, in
+     *        order, whether it's empty. If it changed since the last
+     *        update, so does the generation.
+     */
+    void update_skipped_metrics(std::vector<bool> skipped) {
+        if (skipped != _skipped_metrics) {
+            _skipped_metrics = std::move(skipped);
+            ++_generation;
+        }
     }
 
     const std::set<sstring>& get_labels() const noexcept {
