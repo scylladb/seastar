@@ -28,6 +28,12 @@
 
 namespace seastar {
 
+/// \cond internal
+namespace internal {
+struct chunked_fifo_tester;
+}
+/// \endcond
+
 // An unbounded FIFO queue of objects of type T.
 //
 // It provides operations to push items in one end of the queue, and pop them
@@ -99,6 +105,7 @@ namespace seastar {
 
 template <typename T, size_t items_per_chunk = 128, size_t save_free_chunks = 0>
 class chunked_fifo {
+    friend struct internal::chunked_fifo_tester;
     static_assert((items_per_chunk & (items_per_chunk - 1)) == 0,
             "chunked_fifo chunk size must be power of two");
     union maybe_item {
@@ -160,11 +167,11 @@ private:
     private:
         using chunk_t = std::conditional_t<IsConst, const chunk, chunk>;
         chunk_t* _chunk = nullptr;
-        size_t _item_index = 0;
+        unsigned _item_index = 0;
 
     protected:
         inline explicit basic_iterator(chunk_t* c) noexcept;
-        inline basic_iterator(chunk_t* c, size_t item_index) noexcept;
+        inline basic_iterator(chunk_t* c, unsigned item_index) noexcept;
 
     public:
         basic_iterator() noexcept = default;
@@ -243,7 +250,7 @@ chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::bas
 template <typename T, size_t items_per_chunk, size_t save_free_chunks>
 template <bool IsConst>
 inline
-chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::basic_iterator(chunk_t* c, size_t item_index) noexcept : _chunk(c), _item_index(item_index) {
+chunked_fifo<T, items_per_chunk, save_free_chunks>::basic_iterator<IsConst>::basic_iterator(chunk_t* c, unsigned item_index) noexcept : _chunk(c), _item_index(item_index) {
 }
 
 template <typename T, size_t items_per_chunk, size_t save_free_chunks>
