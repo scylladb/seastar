@@ -111,6 +111,14 @@ struct fs_info {
     bool fsync_is_exclusive;
     nowait_mode nowait_works;
     std::optional<alignments> align;
+    // Whether a short read that stops at a position that is not a multiple
+    // of the sector size got to the end of the file. This holds where the
+    // data comes from a block device, which transfers whole sectors, or
+    // from memory, which the kernel copies in whole pages, and on NFS,
+    // whose client reads again itself after a short reply from the server.
+    // It doesn't hold on FUSE, whose server may reply to a direct read
+    // with fewer bytes anywhere in the file, and the kernel returns them.
+    bool unaligned_short_read_is_eof = false;
 };
 
 };
@@ -145,6 +153,7 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, file_open_options options
         : _nowait_works(fsi.nowait_works)
         , _durable(options.durable)
         , _aio_fdatasync(engine().have_aio_fdatasync())
+        , _unaligned_short_read_is_eof(fsi.unaligned_short_read_is_eof)
         , _device_id(device_id)
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
@@ -188,7 +197,7 @@ posix_file_impl::do_dup() {
     }
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
             _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment,
-            _nowait_works, _durable, _aio_fdatasync);
+            _nowait_works, _durable, _aio_fdatasync, _unaligned_short_read_is_eof);
     _refcount->fetch_add(1, std::memory_order_relaxed);
     return ret;
 }
@@ -198,11 +207,12 @@ posix_file_impl::posix_file_impl(int fd, open_flags f, std::atomic<unsigned>* re
         uint32_t disk_read_dma_alignment,
         uint32_t disk_write_dma_alignment,
         uint32_t disk_overwrite_dma_alignment,
-        nowait_mode nowait_works, bool durable, bool aio_fdatasync)
+        nowait_mode nowait_works, bool durable, bool aio_fdatasync, bool unaligned_short_read_is_eof)
         : _refcount(refcount)
         , _nowait_works(nowait_works)
         , _durable(durable)
         , _aio_fdatasync(aio_fdatasync)
+        , _unaligned_short_read_is_eof(unaligned_short_read_is_eof)
         , _device_id(device_id)
         , _io_queue(engine().get_io_queue(_device_id))
         , _open_flags(f)
@@ -646,6 +656,9 @@ posix_file_real_impl::dup() {
     return posix_file_impl::do_dup<posix_file_real_impl>();
 }
 
+// The smallest sector size of a block device.
+static constexpr uint64_t min_sector_size = 512;
+
 future<temporary_buffer<uint8_t>>
 posix_file_impl::dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) noexcept {
     auto front = offset & (_disk_read_dma_alignment - 1);
@@ -670,9 +683,15 @@ posix_file_impl::dma_read_bulk(uint64_t offset, size_t range_size, io_intent* in
     //
     // The copying will actually take place only if there was a HW glitch.
     // In EOF case or in case of a persistent I/O error the only overhead is
-    // an extra allocation.
+    // an extra read.
     //
-    while (pos < range_size) {
+    // On most filesystems, a short read that is not at the end of the file
+    // stops at a multiple of the sector size (see fs_info). There, a short
+    // read that stopped elsewhere got to the end of the file, and a read
+    // after it would only find the end of the file again.
+    //
+    while (pos < range_size
+            && (!_unaligned_short_read_is_eof || (offset + pos) % min_sector_size == 0)) {
         auto buf1 = co_await read_maybe_eof(offset + pos, range_size - pos, intent);
         if (!buf1.size()) {
             break;
@@ -1154,7 +1173,7 @@ template <typename FileImpl>
 std::unique_ptr<seastar::file_handle_impl>
 posix_file_handle_impl<FileImpl>::clone() const {
     auto ret = std::make_unique<posix_file_handle_impl<FileImpl>>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync, _unaligned_short_read_is_eof);
     if (_refcount) {
         _refcount->fetch_add(1, std::memory_order_relaxed);
     }
@@ -1165,7 +1184,7 @@ template <typename FileImpl>
 shared_ptr<file_impl>
 posix_file_handle_impl<FileImpl>::to_file() && {
     auto ret = ::seastar::make_shared<FileImpl>(_fd, _open_flags, _refcount, _device_id,
-            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync);
+            _memory_dma_alignment, _disk_read_dma_alignment, _disk_write_dma_alignment, _disk_overwrite_dma_alignment, _nowait_works, _durable, _aio_fdatasync, _unaligned_short_read_is_eof);
     _fd = -1;
     _refcount = nullptr;
     return ret;
@@ -1376,6 +1395,7 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
             fsi.block_size = align.disk_read; // use logical_block_size for block_size
             fsi.nowait_works = blockdev_nowait_works(st.st_rdev) ? nowait_mode::yes : nowait_mode::no;
             fsi.align = align;
+            fsi.unaligned_short_read_is_eof = true;
             return make_ready_future<shared_ptr<file_impl>>(make_shared<blockdev_file_impl>(fd, open_flags(flags), options, fsi, st.st_rdev));
         } catch (...) {
             return make_exception_future<shared_ptr<file_impl>>(std::current_exception());
@@ -1407,24 +1427,28 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
                 fsi.append_concurrency = xc;
                 fsi.fsync_is_exclusive = true;
                 fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
+                fsi.unaligned_short_read_is_eof = true;
                 break;
             case internal::fs_magic::nfs:
                 fsi.append_challenged = false;
                 fsi.append_concurrency = 0;
                 fsi.fsync_is_exclusive = false;
                 fs_nowait_works = internal::kernel_uname().whitelisted({"4.13"});
+                fsi.unaligned_short_read_is_eof = true;
                 break;
             case internal::fs_magic::ext4:
                 fsi.append_challenged = true;
                 fsi.append_concurrency = 0;
                 fsi.fsync_is_exclusive = false;
                 fs_nowait_works = internal::kernel_uname().whitelisted({"5.5"});
+                fsi.unaligned_short_read_is_eof = true;
                 break;
             case internal::fs_magic::btrfs:
                 fsi.append_challenged = true;
                 fsi.append_concurrency = 0;
                 fsi.fsync_is_exclusive = true;
                 fs_nowait_works = internal::kernel_uname().whitelisted({"5.9"});
+                fsi.unaligned_short_read_is_eof = true;
                 break;
             case internal::fs_magic::tmpfs:
             case internal::fs_magic::fuse:
@@ -1432,6 +1456,7 @@ make_file_impl(int fd, file_open_options options, int flags, struct stat st) noe
                 fsi.append_challenged = false;
                 fsi.append_concurrency = 999;
                 fsi.fsync_is_exclusive = false;
+                fsi.unaligned_short_read_is_eof = sfs.f_type != internal::fs_magic::fuse;
                 break;
             default:
                 fsi.append_challenged = true;
@@ -1611,26 +1636,6 @@ future<size_t> file::dma_read_impl(uint64_t pos, std::vector<iovec> iov, io_inte
   } catch (...) {
     return current_exception_as_future<size_t>();
   }
-}
-
-future<temporary_buffer<uint8_t>>
-file::dma_read_exactly_impl(uint64_t pos, size_t len, io_intent* intent) noexcept {
-    auto buf = co_await dma_read_impl(pos, len, intent);
-    if (buf.size() < len) {
-        throw eof_error();
-    }
-
-    co_return std::move(buf);
-}
-
-future<temporary_buffer<uint8_t>>
-file::dma_read_impl(uint64_t pos, size_t len, io_intent* intent) noexcept {
-    temporary_buffer<uint8_t> buf = co_await dma_read_bulk_impl(pos, len, intent);
-    if (len < buf.size()) {
-        buf.trim(len);
-    }
-
-    co_return std::move(buf);
 }
 
 future<size_t>
