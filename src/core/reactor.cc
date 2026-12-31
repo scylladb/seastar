@@ -55,6 +55,7 @@
 #include <sys/eventfd.h>
 #include <poll.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/constants.hpp>
 #include <boost/algorithm/string/find_iterator.hpp>
@@ -1696,6 +1697,13 @@ pollable_fd posix_listen(socket_address sa, listen_options opts) {
 
     if (opts.so_rcvbuf) {
         fd.setsockopt(SOL_SOCKET, SO_RCVBUF, *opts.so_rcvbuf);
+    }
+
+    if (opts.proxy_protocol && specific_protocol == IPPROTO_TCP) {
+        // Don't accept a connection before its proxy-protocol header arrives, so
+        // that accept() doesn't have to wait for it. If it doesn't arrive in about
+        // this many seconds, the connection is accepted without it, and dropped.
+        fd.setsockopt(IPPROTO_TCP, TCP_DEFER_ACCEPT, 10);
     }
 
     try {

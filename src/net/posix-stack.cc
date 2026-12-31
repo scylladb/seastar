@@ -592,20 +592,22 @@ local_proxy_data(const pollable_fd& pfd) {
 }
 
 // Parses proxy protocol v2 header; returns std::nullopt if no valid header is found.
+// Does not wait: the sender must send the whole header at once, so all of it is
+// there once any of it is.
 static
-future<std::optional<proxy_data>>
+std::optional<proxy_data>
 read_proxy_data(pollable_fd& fd) {
     constexpr size_t pp2_header_len = 16;
     char header_buf[pp2_header_len];
-    auto n_read = co_await fd.read_some(header_buf, pp2_header_len);
-    if (n_read < pp2_header_len) {
-        co_return std::nullopt;
+    auto n_read = fd.get_file_desc().recv(header_buf, pp2_header_len, MSG_DONTWAIT);
+    if (!n_read || size_t(*n_read) < pp2_header_len) {
+        return std::nullopt;
     }
     static const char pp2_signature[12] = {
         0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a
     };
     if (std::memcmp(header_buf, pp2_signature, sizeof(pp2_signature)) != 0) {
-        co_return std::nullopt;
+        return std::nullopt;
     }
 
     auto len = read_be<uint16_t>(header_buf + 14);
@@ -619,23 +621,25 @@ read_proxy_data(pollable_fd& fd) {
         buffer = heap_buffer.get();
     }
 
-    auto xlen = co_await fd.read_some(buffer, len);
-    if (xlen < len) {
-        co_return std::nullopt;
+    if (len > 0) { // an empty read can fail with EAGAIN
+        auto xlen = fd.get_file_desc().recv(buffer, len, MSG_DONTWAIT);
+        if (!xlen || size_t(*xlen) < len) {
+            return std::nullopt;
+        }
     }
 
     uint8_t fam_proto = header_buf[13];
     switch (header_buf[12]) { // version and command
     case 0x20: // v2, LOCAL
         if (fam_proto != 0x00) { // UNSPEC
-            co_return std::nullopt;
+            return std::nullopt;
         }
-        co_return local_proxy_data(fd);
+        return local_proxy_data(fd);
     case 0x21: // v2, PROXY
         // Mainline continues after the switch
         break;
     default:   // Not defined, must reject
-        co_return std::nullopt;
+        return std::nullopt;
     }
 
     auto fam = fam_proto >> 4;
@@ -644,7 +648,7 @@ read_proxy_data(pollable_fd& fd) {
     // We could, in principle, support DGRAM here, but there's no
     // real need for it. Real-world proxies support proxying UDP as UDP.
     if (proto != 0x1) { // STREAM
-        co_return std::nullopt;
+        return std::nullopt;
     }
 
     proxy_data addr_data;
@@ -652,7 +656,7 @@ read_proxy_data(pollable_fd& fd) {
     switch (fam) {
     case 0x1: { // INET
         if (len < 12) {
-            co_return std::nullopt;
+            return std::nullopt;
         }
         addr_data.remote_address = ipv4_addr(inet_address(copy_reinterpret_cast<in_addr>(buffer)), read_be<uint16_t>(buffer + 8));
         addr_data.local_address = ipv4_addr(inet_address(copy_reinterpret_cast<in_addr>(buffer + 4)), read_be<uint16_t>(buffer + 10));
@@ -660,16 +664,16 @@ read_proxy_data(pollable_fd& fd) {
     }
     case 0x2: { // INET6
         if (len < 36) {
-            co_return std::nullopt;
+            return std::nullopt;
         }
         addr_data.remote_address = ipv6_addr(inet_address(copy_reinterpret_cast<in6_addr>(buffer)), read_be<uint16_t>(buffer + 32));
         addr_data.local_address = ipv6_addr(inet_address(copy_reinterpret_cast<in6_addr>(buffer + 16)), read_be<uint16_t>(buffer + 34));
         break;
     }
     default:
-        co_return std::nullopt;
+        return std::nullopt;
     }
-    co_return addr_data;
+    return addr_data;
 }
 
 static
@@ -707,7 +711,16 @@ posix_server_socket_impl::accept() {
 
         std::optional<proxy_data> addr_data_opt;
         if (_proxy_protocol) {
-            addr_data_opt = co_await read_proxy_data(fd);
+            try {
+                if (_sa.is_af_unix()) {
+                    // For TCP, posix_listen() makes the kernel wait for the header.
+                    co_await fd.readable();
+                }
+                addr_data_opt = read_proxy_data(fd);
+            } catch (...) {
+                // An error of this connection, not of the listening socket.
+                seastar_logger.debug("Failed to read a proxy-protocol header: {}", seastar::formattable(std::current_exception()));
+            }
             if (!addr_data_opt) {
                 continue; // drop the connection
             }
@@ -739,7 +752,7 @@ posix_server_socket_impl::accept() {
                 _allocator);
             co_return accept_result{connected_socket(std::move(csi)), sa};
         } else {
-            // Reading the proxy-protocol header may have left the socket in the poll set of this shard.
+            // Waiting for the proxy-protocol header may have left the socket in the poll set of this shard.
             // FIXME: future is discarded
             (void)smp::submit_to(cpu, [protocol = _protocol, ssa = _sa, fd = fd.detach_file_desc(), sa, cth = std::move(cth), addr_data_opt = std::move(addr_data_opt), allocator = _allocator] () mutable {
                 posix_ap_server_socket_impl::move_connected_socket(protocol, ssa, pollable_fd(std::move(fd)), sa, std::move(cth), std::move(addr_data_opt), allocator);
