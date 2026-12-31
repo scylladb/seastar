@@ -3490,10 +3490,25 @@ int reactor::do_run() {
     const noncopyable_function<bool()> pure_check_for_work = [this] () {
         return pure_poll_once() || have_more_tasks();
     };
+    bool others_done = false;
     while (true) {
         _cpu_sched.run_some_tasks();
-        if (_stopped) {
-            break;
+        if (_stopped && !have_more_tasks()) {
+            if (_id != 0) {
+                // Shard 0 waits for the stop response from every shard, so
+                // don't leave until it's sent and flushed.
+                if (!smp::has_unflushed_responses_to(0)) {
+                    break;
+                }
+            } else {
+                // The other shards need this one to read their responses, so
+                // don't leave until they are gone and what they sent last is
+                // picked up by the poll below.
+                if (others_done) {
+                    break;
+                }
+                others_done = _smp->other_event_loops_done();
+            }
         }
 
         _polls++;
@@ -3520,7 +3535,8 @@ int reactor::do_run() {
             }
             if (go_to_sleep) {
                 internal::cpu_relax();
-                if (t - *idle_poll_start > _cfg.max_poll_time) {
+                // Nothing wakes up shard 0 when the other shards leave their loops
+                if (!_stopped && t - *idle_poll_start > _cfg.max_poll_time) {
                     if (pollers_enter_interrupt_mode()) {
                         // Turn off the task quota timer to avoid spurious wakeups
                         struct itimerspec zero_itimerspec = {};
@@ -3545,10 +3561,6 @@ int reactor::do_run() {
     }
 
     _load_timer.cancel();
-    // Final tasks may include sending the last response to cpu 0, so run them
-    while (have_more_tasks()) {
-        _cpu_sched.run_some_tasks();
-    }
     while (_at_destroy_tasks->run_tasks()) {
         // keep running while it's active
     }
@@ -4248,6 +4260,10 @@ void smp::arrive_at_event_loop_end() {
         _other_event_loops_done->wait();
         _all_event_loops_done->count_down();
     }
+}
+
+bool smp::other_event_loops_done() const noexcept {
+    return !_other_event_loops_done || _other_event_loops_done->try_wait();
 }
 
 void smp::allocate_reactor(unsigned id, reactor_backend_selector rbs, reactor_config cfg) {
@@ -4952,6 +4968,10 @@ bool smp::poll_queues() {
         }
     }
     return got != 0;
+}
+
+bool smp::has_unflushed_responses_to(shard_id shard) {
+    return this_shard_id() != shard && _qs[this_shard_id()][shard].has_unflushed_responses();
 }
 
 bool smp::pure_poll_queues() {

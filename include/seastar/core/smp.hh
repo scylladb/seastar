@@ -388,6 +388,10 @@ public:
     void cleanup() noexcept;
     void cleanup_cpu();
     void arrive_at_event_loop_end();
+    /// Checks if all the shards but shard 0 have left their event loops.
+    ///
+    /// It's shard 0 that waits for the others, so it's the one to call it.
+    bool other_event_loops_done() const noexcept;
     void join_all();
     static bool main_thread() { return std::this_thread::get_id() == _tmain; }
 
@@ -455,6 +459,11 @@ public:
     }
     static bool poll_queues();
     static bool pure_poll_queues();
+    /// Checks if this shard has responses to requests from the given shard
+    /// that didn't yet get into the response queue.
+    ///
+    /// Must be called on a reactor thread with the ID of an existing shard.
+    static bool has_unflushed_responses_to(shard_id shard);
 
     /// Returns a range of all shard IDs.
     ///
