@@ -20,6 +20,7 @@
  */
 
 
+#include <algorithm>
 #include <memory>
 #include <regex>
 #include <random>
@@ -141,8 +142,21 @@ void impl::impl::update_aggregate(metric_family_info& mf) const noexcept {
     for (const auto& fc : _metric_family_configs) {
         if (fc.name == mf.name || fc.regex_name.match(mf.name)) {
             mf.aggregate_labels = fc.aggregate_labels;
+            mf.aggregate_labels_from_config = true;
         }
     }
+}
+
+const std::vector<std::string>* impl::impl::internalize_aggregate_labels(const std::vector<std::string>& labels) {
+    if (labels.empty()) {
+        return nullptr;
+    }
+    // Aggregation only cares which labels are in the list, so lists with the same
+    // labels in a different order, or repeated, share one entry.
+    auto sorted = labels;
+    std::ranges::sort(sorted);
+    sorted.erase(std::ranges::unique(sorted).begin(), sorted.end());
+    return &*_aggregate_label_lists.insert(std::move(sorted)).first;
 }
 void set_metric_family_configs(const std::vector<metric_family_config>& family_config) {
     impl::get_local_impl()->set_metric_family_configs(family_config);
@@ -194,6 +208,11 @@ bool impl::impl::apply_relabeling(const relabel_config& rc, metric_info& info) {
             }
             return true;
         };
+        case relabel_config::relabel_action::aggregate_labels: {
+            info.aggregate_labels = internalize_aggregate_labels(rc.aggregate_labels);
+            info.aggregate_labels_from_relabel = true;
+            return true;
+        }
         case relabel_config::relabel_action::replace: {
             if (!rc.target_label.empty()) {
                 std::string fmt_s = match.format(rc.replacement);
@@ -506,7 +525,8 @@ void impl::update_metrics_if_needed() {
             _current_metrics[i].clear();
             for (auto&& m : mf.second) {
                 if (m.second && m.second->is_enabled()) {
-                    metrics.emplace_back(m.second->info().id.internalized_labels(), m.second->info().should_skip_when_empty);
+                    metrics.emplace_back(m.second->info().id.internalized_labels(), m.second->info().should_skip_when_empty,
+                            m.second->info().aggregate_labels, m.second->info().aggregate_labels_from_relabel);
                     _current_metrics[i].emplace_back(m.second->get_function());
                     if (auto c = m.second->get_collector()) {
                         distinct_collectors.insert(c);
@@ -548,6 +568,8 @@ const std::vector<internal::collector_base*>& impl::collectors() {
 register_ref impl::add_registration(const metric_id& id, const metric_type& type, metric_function f, const description& d, bool enabled, skip_when_empty skip, const std::vector<std::string>& aggregate_labels,
         internal::collector_base* collector) {
     auto rm = ::seastar::make_shared<registered_metric>(id, f, enabled, skip, collector);
+    rm->info().registered_aggregate_labels = internalize_aggregate_labels(aggregate_labels);
+    rm->info().aggregate_labels = rm->info().registered_aggregate_labels;
     for (auto&& rl : _relabel_configs) {
         apply_relabeling(rl, rm->info());
     }
@@ -570,7 +592,6 @@ register_ref impl::add_registration(const metric_id& id, const metric_type& type
         _value_map[name].info().d = d;
         _value_map[name].info().inherit_type = type.type_name;
         _value_map[name].info().name = id.full_name();
-        _value_map[name].info().aggregate_labels = aggregate_labels;
         impl::update_aggregate(_value_map[name].info());
         _value_map[name][rm->info().id.internalized_labels()] = rm;
     }
@@ -585,11 +606,20 @@ future<metric_relabeling_result> impl::set_relabel_configs(const std::vector<rel
     for (auto&& family : _value_map) {
         std::vector<shared_ptr<registered_metric>> rms;
         for (auto&& metric = family.second.begin(); metric != family.second.end();) {
-            metric->second->info().id.update_labels(metric->second->info().original_labels);
+            auto& info = metric->second->info();
+            info.id.update_labels(info.original_labels);
+            // A rule which set the aggregation may no longer match: start over from the registered labels.
+            const auto* prev_aggregate_labels = info.aggregate_labels;
+            const bool prev_aggregate_labels_from_relabel = info.aggregate_labels_from_relabel;
+            info.aggregate_labels = info.registered_aggregate_labels;
+            info.aggregate_labels_from_relabel = false;
             for (auto rl : _relabel_configs) {
-                if (apply_relabeling(rl, metric->second->info())) {
+                if (apply_relabeling(rl, info)) {
                     dirty();
                 }
+            }
+            if (info.aggregate_labels != prev_aggregate_labels || info.aggregate_labels_from_relabel != prev_aggregate_labels_from_relabel) {
+                dirty();
             }
             if (metric->first.labels() != metric->second->info().id.labels()) {
                 // If a metric labels were changed, we should remove it from the map, and place it back again
@@ -628,9 +658,14 @@ future<metric_relabeling_result> impl::set_relabel_configs(const std::vector<rel
 void impl::set_metric_family_configs(const std::vector<metric_family_config>& family_config) {
     _metric_family_configs = family_config;
     for (auto& [name, family] : _value_map) {
+        // A family the new configuration doesn't match goes back to the labels each
+        // metric was registered with.
+        family.info().aggregate_labels.clear();
+        family.info().aggregate_labels_from_config = false;
         for  (const auto& fc : family_config) {
             if (fc.name == name || fc.regex_name.match(name)) {
                 family.info().aggregate_labels = fc.aggregate_labels;
+                family.info().aggregate_labels_from_config = true;
             }
         }
     }
@@ -645,9 +680,12 @@ void impl::set_metric_family_configs(const std::vector<metric_family_config>& fa
         return;
     }
     for (auto& mf_metadata: *_metadata) {
+        mf_metadata.mf.aggregate_labels.clear();
+        mf_metadata.mf.aggregate_labels_from_config = false;
         for  (const auto& fc : family_config) {
             if (fc.name == mf_metadata.mf.name || fc.regex_name.match(mf_metadata.mf.name)) {
                 mf_metadata.mf.aggregate_labels = fc.aggregate_labels;
+                mf_metadata.mf.aggregate_labels_from_config = true;
             }
         }
     }
@@ -670,6 +708,9 @@ relabel_config::relabel_action relabel_config_action(const std::string& action) 
         return relabel_config::relabel_action::drop;
     } if (action == "drop_label") {
         return relabel_config::relabel_action::drop_label;
+    }
+    if (action == "aggregate_labels") {
+        return relabel_config::relabel_action::aggregate_labels;
     }
     return relabel_config::relabel_action::replace;
 }
