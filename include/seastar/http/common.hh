@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include <exception>
+#include <stdexcept>
 #include <unordered_map>
 
 #include <seastar/core/sstring.hh>
@@ -31,11 +33,30 @@ namespace seastar {
 
 namespace http {
 namespace internal {
-output_stream<char> make_http_chunked_output_stream(output_stream<char>& out);
+// @param stop when given and set, the stream stops passing data on to \p out:
+//        a write that reaches \p out fails with body_stopped_error instead.
+//        A write the stream's own buffer takes in still succeeds; the error
+//        comes when the buffer is passed on, at the latest on flush() or
+//        close().
+// @param connection_broken when given, it is set when a write to \p out fails because the peer reset or
+//        closed the connection (EPIPE, ECONNRESET).
+output_stream<char> make_http_chunked_output_stream(output_stream<char>& out, const bool* stop = nullptr, bool* connection_broken = nullptr);
 // @param total_len defines the maximum number of bytes to be written.
 // @param bytes_written after the stream is closed, it is updated with the
 //        actual number of bytes written.
-output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written);
+// @param stop, connection_broken as for make_http_chunked_output_stream().
+output_stream<char> make_http_content_length_output_stream(output_stream<char>& out, size_t total_len, size_t& bytes_written, const bool* stop = nullptr, bool* connection_broken = nullptr);
+// The error of a write to a body stream whose stop flag is set.
+class body_stopped_error : public std::runtime_error {
+public:
+    body_stopped_error();
+};
+// Returns a body_stopped_error.
+std::exception_ptr make_body_stopped_error();
+// Returns \p written, and sets *broken when \p written fails because the peer reset or closed the connection
+// (EPIPE, ECONNRESET), unless \p broken is null. The client uses it to tell a connection that broke from a body
+// writer that failed on its own, or from a write that failed for another reason.
+future<> note_broken_connection(future<> written, bool* broken);
 } // internal namespace
 } // http namespace
 
