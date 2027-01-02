@@ -23,7 +23,9 @@
 
 #include <seastar/core/file.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/util/assert.hh>
 #include <atomic>
+#include <bit>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -36,7 +38,6 @@ class io_queue;
 
 namespace internal {
 
-struct fs_info;
 class io_sink;
 
 // Query DIO memory alignment using statx (kernel 6.1+). Returns the memory
@@ -48,32 +49,68 @@ std::optional<size_t> query_statx_mem_align(int fd);
 
 enum class nowait_mode { yes, no, read_only };
 
+namespace internal {
+
+struct alignments {
+    unsigned memory;
+    unsigned disk_read;
+    unsigned disk_write;
+    unsigned disk_overwrite;
+
+    // The kernel/FS ABIs that produce these values (BLKSSZGET, XFS_IOC_DIOINFO,
+    // statx dio_*_align, posix_memalign) all guarantee power-of-two alignments,
+    // and seastar's own I/O paths consume them via `x & (align - 1)` masking
+    // (e.g. computing the unaligned prefix of a read offset), which would
+    // silently produce wrong offsets for a non-power-of-two value.
+    // Returns *this for convenience.
+    const alignments& validated() const {
+        SEASTAR_ASSERT(std::has_single_bit(memory));
+        SEASTAR_ASSERT(std::has_single_bit(disk_read));
+        SEASTAR_ASSERT(std::has_single_bit(disk_write));
+        SEASTAR_ASSERT(std::has_single_bit(disk_overwrite));
+        return *this;
+    }
+};
+
+// Properties of the filesystem (or block device) that a file resides on. Shared
+// by all regular files that reside on the same filesystem and belong to the same
+// shard. File handles, which can move across shards, carry a copy.
+struct fs_info {
+    uint32_t block_size = 0;
+    bool append_challenged = false;
+    unsigned append_concurrency = 0;
+    bool fsync_is_exclusive = false;
+    nowait_mode nowait_works = nowait_mode::no;
+    std::optional<alignments> align;
+    // lseek(SEEK_END) may block, so it must not run in the reactor thread.
+    bool size_may_block = false;
+    // close() may block even for a read-only file, so it must not run in the
+    // reactor thread.
+    bool close_may_block = false;
+    // allocate() should attempt preallocation; if false, it is a no-op. Cleared
+    // when the filesystem turns out not to support it.
+    bool preallocation_works = true;
+    // Describes the regular files of a filesystem, so can be shared among them.
+    // False for block devices and directories, which have their own fs_info.
+    bool shareable = false;
+};
+
+}
+
 template <typename FileImpl>
 class posix_file_handle_impl : public seastar::file_handle_impl {
     int _fd;
     std::atomic<unsigned>* _refcount;
     dev_t _device_id;
     open_flags _open_flags;
-    uint32_t _memory_dma_alignment;
-    uint32_t _disk_read_dma_alignment;
-    uint32_t _disk_write_dma_alignment;
-    uint32_t _disk_overwrite_dma_alignment;
-    const nowait_mode _nowait_works;
+    internal::fs_info _fs_info;
     bool _durable;
     bool _aio_fdatasync;
 public:
     posix_file_handle_impl(int fd, open_flags f, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment,
-            uint32_t disk_read_dma_alignment,
-            uint32_t disk_write_dma_alignment,
-            uint32_t disk_overwrite_dma_alignment,
-            nowait_mode nowait_works, bool durable, bool aio_fdatasync)
+            internal::fs_info fsi, bool durable, bool aio_fdatasync)
             : _fd(fd), _refcount(refcount), _device_id(device_id), _open_flags(f)
-            , _memory_dma_alignment(memory_dma_alignment)
-            , _disk_read_dma_alignment(disk_read_dma_alignment)
-            , _disk_write_dma_alignment(disk_write_dma_alignment)
-            , _disk_overwrite_dma_alignment(disk_overwrite_dma_alignment)
-            , _nowait_works(nowait_works)
+            , _fs_info(std::move(fsi))
             , _durable(durable)
             , _aio_fdatasync(aio_fdatasync)
     {
@@ -87,6 +124,7 @@ public:
 
 class posix_file_impl : public file_impl {
     std::atomic<unsigned>* _refcount = nullptr;
+    const lw_shared_ptr<internal::fs_info> _fs_info;
     const nowait_mode _nowait_works;
     const bool _durable;
     const bool _aio_fdatasync;
@@ -96,13 +134,9 @@ class posix_file_impl : public file_impl {
 protected:
     int _fd;
 
-    posix_file_impl(int fd, open_flags, file_open_options options, dev_t device_id, const internal::fs_info& fsi);
+    posix_file_impl(int fd, open_flags, file_open_options options, dev_t device_id, lw_shared_ptr<internal::fs_info> fsi);
     posix_file_impl(int fd, open_flags, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment,
-            uint32_t disk_read_dma_alignment,
-            uint32_t disk_write_dma_alignment,
-            uint32_t disk_overwrite_dma_alignment,
-            nowait_mode nowait_works, bool durable, bool aio_fdatasync);
+            lw_shared_ptr<internal::fs_info> fsi, bool durable, bool aio_fdatasync);
 public:
     virtual ~posix_file_impl() override;
     future<> flush() noexcept override;
@@ -178,11 +212,11 @@ protected:
 
 class posix_file_real_impl final : public posix_file_impl {
 public:
-    posix_file_real_impl(int fd, open_flags of, file_open_options options, const internal::fs_info& fsi, dev_t device_id)
-        : posix_file_impl(fd, of, std::move(options), device_id, fsi) {}
+    posix_file_real_impl(int fd, open_flags of, file_open_options options, lw_shared_ptr<internal::fs_info> fsi, dev_t device_id)
+        : posix_file_impl(fd, of, std::move(options), device_id, std::move(fsi)) {}
     posix_file_real_impl(int fd, open_flags of, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync)
-        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync) {}
+            lw_shared_ptr<internal::fs_info> fsi, bool durable, bool aio_fdatasync)
+        : posix_file_impl(fd, of, refcount, device_id, std::move(fsi), durable, aio_fdatasync) {}
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) noexcept override;
     virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) noexcept override;
@@ -272,7 +306,7 @@ private:
         }
     }
 public:
-    append_challenged_posix_file_impl(int fd, open_flags, file_open_options options, const internal::fs_info& fsi, dev_t device_id);
+    append_challenged_posix_file_impl(int fd, open_flags, file_open_options options, lw_shared_ptr<internal::fs_info> fsi, dev_t device_id);
     ~append_challenged_posix_file_impl() override;
 
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) noexcept override;
@@ -299,11 +333,11 @@ make_append_challenged_posix_file(file_desc& fd, unsigned concurrency, bool fsyn
 
 class blockdev_file_impl final : public posix_file_impl {
 public:
-    blockdev_file_impl(int fd, open_flags f, file_open_options options, const internal::fs_info& fsi, dev_t device_id)
-        : posix_file_impl(fd, f, options, device_id, fsi) {}
+    blockdev_file_impl(int fd, open_flags f, file_open_options options, lw_shared_ptr<internal::fs_info> fsi, dev_t device_id)
+        : posix_file_impl(fd, f, options, device_id, std::move(fsi)) {}
     blockdev_file_impl(int fd, open_flags of, std::atomic<unsigned>* refcount, dev_t device_id,
-            uint32_t memory_dma_alignment, uint32_t disk_read_dma_alignment, uint32_t disk_write_dma_alignment, uint32_t disk_overwrite_dma_alignment, nowait_mode nowait_works, bool durable, bool aio_fdatasync)
-        : posix_file_impl(fd, of, refcount, device_id, memory_dma_alignment, disk_read_dma_alignment, disk_write_dma_alignment, disk_overwrite_dma_alignment, nowait_works, durable, aio_fdatasync) {}
+            lw_shared_ptr<internal::fs_info> fsi, bool durable, bool aio_fdatasync)
+        : posix_file_impl(fd, of, refcount, device_id, std::move(fsi), durable, aio_fdatasync) {}
 
     future<> truncate(uint64_t length) noexcept override;
     future<> discard(uint64_t offset, uint64_t length) noexcept override;
