@@ -23,9 +23,11 @@
 #include <algorithm>
 
 #include <seastar/core/seastar.hh>
+#include <seastar/core/queue.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/with_timeout.hh>
 #include <seastar/testing/test_case.hh>
+#include <seastar/testing/thread_test_case.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/when_all.hh>
@@ -33,6 +35,8 @@
 #include <seastar/net/api.hh>
 #include <seastar/net/dns.hh>
 #include <seastar/net/inet_address.hh>
+#include <seastar/net/stack.hh>
+#include <seastar/util/defer.hh>
 
 using namespace seastar;
 using namespace seastar::net;
@@ -55,7 +59,7 @@ static void write_be32(std::vector<char>& out, uint32_t v) {
     out.push_back(char(v));
 }
 
-static std::vector<char> make_tcp_dns_a_response(const temporary_buffer<char>& query) {
+static std::vector<char> make_dns_a_response(const temporary_buffer<char>& query) {
     BOOST_REQUIRE_GE(query.size(), 12);
     BOOST_REQUIRE_EQUAL(read_be16(query.get() + 4), 1);
 
@@ -87,7 +91,11 @@ static std::vector<char> make_tcp_dns_a_response(const temporary_buffer<char>& q
     msg.push_back(char(0));
     msg.push_back(char(0));
     msg.push_back(char(42));
+    return msg;
+}
 
+static std::vector<char> make_tcp_dns_a_response(const temporary_buffer<char>& query) {
+    auto msg = make_dns_a_response(query);
     std::vector<char> tcp_response;
     write_be16(tcp_response, msg.size());
     tcp_response.insert(tcp_response.end(), msg.begin(), msg.end());
@@ -397,4 +405,122 @@ SEASTAR_TEST_CASE(test_parallel_resolve_name_udp,
         d->resolve_name("www.google.com"),
         d->resolve_name("www.google.com")
     ).finally([d](auto&...) {}).discard_result();
+}
+
+namespace {
+
+class fake_datagram : public datagram_impl {
+    socket_address _src;
+    std::vector<temporary_buffer<char>> _bufs;
+public:
+    fake_datagram(socket_address src, std::vector<temporary_buffer<char>> bufs) : _src(src), _bufs(std::move(bufs)) {}
+    socket_address get_src() override { return _src; }
+    socket_address get_dst() override { return socket_address(ipv4_addr(0)); }
+    uint16_t get_dst_port() override { return 0; }
+    std::span<temporary_buffer<char>> get_buffers() override { return _bufs; }
+};
+
+// A datagram without any buffers, as received from the native stack when the payload
+// is empty. Counts how often it is read, and fails the read if that doesn't stop, so
+// that a resolver which doesn't consume it fails the test instead of stalling it.
+class fake_empty_datagram final : public fake_datagram {
+    unsigned& _reads;
+public:
+    static constexpr unsigned max_reads = 10;
+    fake_empty_datagram(socket_address src, unsigned& reads) : fake_datagram(src, {}), _reads(reads) {}
+    std::span<temporary_buffer<char>> get_buffers() override {
+        if (++_reads > max_reads) {
+            errno = EIO;
+            throw std::runtime_error("empty datagram was not consumed");
+        }
+        return fake_datagram::get_buffers();
+    }
+};
+
+// Answers every DNS query sent to it. The answer to the first one is preceded by
+// an empty datagram.
+class fake_dns_channel : public datagram_channel_impl {
+    inet_address _empty_datagram_src;
+    unsigned& _queries;
+    unsigned& _empty_datagram_reads;
+    queue<datagram> _queue{16};
+    bool _closed = false;
+public:
+    fake_dns_channel(inet_address empty_datagram_src, unsigned& queries, unsigned& empty_datagram_reads)
+        : _empty_datagram_src(empty_datagram_src)
+        , _queries(queries)
+        , _empty_datagram_reads(empty_datagram_reads) {}
+    socket_address local_address() const override { return socket_address(ipv4_addr(0)); }
+    future<datagram> receive() override { return _queue.pop_eventually(); }
+    future<> send(const socket_address&, const char*) override {
+        return make_exception_future<>(std::runtime_error("not implemented"));
+    }
+    future<> send(const socket_address& dst, std::span<temporary_buffer<char>> bufs) override {
+        std::vector<char> query;
+        for (auto& b : bufs) {
+            query.insert(query.end(), b.begin(), b.end());
+        }
+        if (_queries++ == 0) {
+            _queue.push(datagram(std::make_unique<fake_empty_datagram>(
+                    socket_address(_empty_datagram_src, dst.port()), _empty_datagram_reads)));
+        }
+        auto response = make_dns_a_response(temporary_buffer<char>(query.data(), query.size()));
+        std::vector<temporary_buffer<char>> response_bufs;
+        response_bufs.emplace_back(response.data(), response.size());
+        _queue.push(datagram(std::make_unique<fake_datagram>(dst, std::move(response_bufs))));
+        return make_ready_future<>();
+    }
+    void shutdown_input() override {
+        _queue.abort(std::make_exception_ptr(std::system_error(EBADF, std::system_category())));
+    }
+    void shutdown_output() override {}
+    bool is_closed() const override { return _closed; }
+    void close() override { _closed = true; }
+};
+
+class fake_dns_network_stack : public network_stack {
+    inet_address _empty_datagram_src;
+    unsigned _queries = 0;
+    unsigned _empty_datagram_reads = 0;
+public:
+    explicit fake_dns_network_stack(inet_address empty_datagram_src) : _empty_datagram_src(empty_datagram_src) {}
+    unsigned queries() const { return _queries; }
+    unsigned empty_datagram_reads() const { return _empty_datagram_reads; }
+    server_socket listen(socket_address, listen_options) override { throw std::runtime_error("not implemented"); }
+    ::seastar::socket socket() override { throw std::runtime_error("not implemented"); }
+    datagram_channel make_unbound_datagram_channel(sa_family_t) override {
+        return datagram_channel(std::make_unique<fake_dns_channel>(_empty_datagram_src, _queries, _empty_datagram_reads));
+    }
+    datagram_channel make_bound_datagram_channel(const socket_address&) override { throw std::runtime_error("not implemented"); }
+    bool has_per_core_namespace() override { return true; }
+    statistics stats(unsigned) override { return {}; }
+    void clear_stats(unsigned) override {}
+};
+
+}
+
+static void test_empty_udp_datagram(inet_address empty_datagram_src) {
+    fake_dns_network_stack stack(empty_datagram_src);
+
+    dns_resolver::options opts;
+    opts.servers = std::vector<inet_address>({ inet_address("127.0.0.1") });
+
+    dns_resolver d(stack, opts);
+    auto close_resolver = defer([&d] () noexcept { d.close().get(); });
+
+    auto h = d.get_host_by_name("empty.seastar.test", inet_address::family::INET).get();
+    BOOST_REQUIRE_GT(stack.empty_datagram_reads(), 0u);
+    BOOST_REQUIRE_LE(stack.empty_datagram_reads(), fake_empty_datagram::max_reads);
+    // c-ares must not see the empty datagram, which could make it retry the query
+    BOOST_REQUIRE_EQUAL(stack.queries(), 1u);
+    BOOST_REQUIRE_EQUAL(h.addr_entries.size(), 1);
+    BOOST_REQUIRE_EQUAL(h.addr_entries.front().addr, inet_address("127.0.0.42"));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_empty_udp_datagram_from_server) {
+    test_empty_udp_datagram(inet_address("127.0.0.1"));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_empty_udp_datagram_from_other_address) {
+    test_empty_udp_datagram(inet_address("127.0.0.2"));
 }

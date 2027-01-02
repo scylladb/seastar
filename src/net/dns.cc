@@ -1313,6 +1313,12 @@ dns_resolver::impl::do_recvfrom(ares_socket_t fd, void * dst, size_t len, int fl
                         }
                     }
 
+                    if (available == 0) {
+                        // clear udp.in here because the loop below doesn't run if bufs has 0 buffers
+                        udp.in = {};
+                        continue;
+                    }
+
                     size_t copied = 0;
                     auto * out = reinterpret_cast<char *>(dst);
                     for (auto& b : bufs) {
